@@ -43,8 +43,34 @@ describe('약봉투 사진의 약품명 읽기', function prescriptionPhoto() {
       ]),
     ).toEqual([
       { name: '가상알파정', strength: '' },
+      { name: '가상베타서방정', strength: '' },
       { name: '', strength: '' },
-      { name: '', strength: '' },
+    ]);
+  });
+
+  // 이름을 정확히 읽었다면 신뢰도 낮은 단위가 있어도 이름을 보존한다.
+  it('불명확한 함량과 캡슐 제형의 문자 오독을 이름과 구분한다', function readTitle() {
+    expect(
+      extractPhotoMedicines([
+        line('약품명/성분', 140, 25),
+        {
+          ...line('가상캡슬 30009', 90, 90, 28),
+          words: [
+            { text: '가상캡슬', confidence: 81 },
+            { text: '30009', confidence: 28 },
+          ],
+        },
+        {
+          ...line('가상델타정 10mg', 90, 130, 42),
+          words: [
+            { text: '가상델타정', confidence: 87 },
+            { text: '10mg', confidence: 42 },
+          ],
+        },
+      ]),
+    ).toEqual([
+      { name: '가상캡슐', strength: '' },
+      { name: '가상델타정', strength: '' },
     ]);
   });
 

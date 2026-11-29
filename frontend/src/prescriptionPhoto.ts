@@ -9,10 +9,11 @@ export type PhotoLine = {
   y0: number;
   x1: number;
   y1: number;
+  words?: { text: string; confidence: number }[];
 };
 
 const forms =
-  '장용캡슐|서방캡슐|캡슐|캅셀|시럽|현탁액|점안액|점이액|점비액|내복액|과립|연고|크림|패취|패치|흡입제|정|액|겔|산';
+  '장용캡슐|서방캡슐|캡슐|캡슬|캅셀|시럽|현탁액|점안액|점이액|점비액|내복액|과립|연고|크림|패취|패치|흡입제|정|액|겔|산';
 const medicineStart = new RegExp(
   `^([가-힣a-z][가-힣a-z0-9-]{1,60}?(?:${forms}))(?=\\d|[^가-힣a-z]|$)`,
   'i',
@@ -23,6 +24,20 @@ const strengthPattern = new RegExp(
   `^${amount}(?:${unit})?(?:(?:/|·)${amount}(?:${unit})?)*${unit}(?![a-z가-힣])`,
   'i',
 );
+
+// 뒤에 붙은 불분명한 숫자가 이미 읽은 이름의 신뢰도를 낮추지 않게 한다.
+function nameConfidence(line: PhotoLine, name: string): number {
+  if (!line.words?.length) return line.confidence;
+  let characters = 0;
+  let confidence = 100;
+  for (const word of line.words) {
+    const text = word.text.normalize('NFKC').replace(/\s+/g, '');
+    characters += text.length;
+    confidence = Math.min(confidence, word.confidence);
+    if (characters >= name.length) return confidence;
+  }
+  return line.confidence;
+}
 
 // 기존 약봉투 OCR과 같이 이름 열의 좌우와 머리말 아래 범위를 찾는다.
 export function photoNameColumn(lines: PhotoLine[]) {
@@ -60,13 +75,7 @@ export function extractPhotoMedicines(
   const { left, top, right, height } = column;
   const candidates: { line: PhotoLine; medicine: PhotoMedicine }[] = [];
   for (const line of lines) {
-    if (
-      line.confidence < 45 ||
-      line.y0 < top ||
-      line.x0 < left ||
-      line.x0 >= right
-    )
-      continue;
+    if (line.y0 < top || line.x0 < left || line.x0 >= right) continue;
     const text = line.text
       .normalize('NFKC')
       .trim()
@@ -79,13 +88,17 @@ export function extractPhotoMedicines(
     const rest = compact.slice(name.length);
     const truncated = /\.{2,}|…|\.$/.test(rest);
     const strength = rest.match(strengthPattern)?.[0] ?? '';
-    const unreadStrength = /^\d/.test(rest) && strength !== rest;
-    if (rest && !truncated && !unreadStrength && strength !== rest) continue;
-    // 잘린 제목이나 신뢰도가 낮은 제목은 필수 약 이름을 비워 확인할 행을 남긴다.
+    if (rest && !truncated && !/^\d/.test(rest)) continue;
+    const confidence = nameConfidence(line, name);
+    // 제품명이 온전하면 남기고 제형이나 함량 판독이 불명확한 부분만 비운다.
     const medicine =
-      truncated || unreadStrength || line.confidence < 65
+      confidence < 65
         ? { name: '', strength: '' }
-        : { name, strength };
+        : {
+            name: name.replace(/캡슬$/, '캡슐'),
+            strength:
+              rest === strength && line.confidence >= 65 ? strength : '',
+          };
     candidates.push({ line, medicine });
   }
   // 제품의 왼쪽 경계가 반복되는 열을 우선해 다른 표의 항목이 섞이지 않게 한다.

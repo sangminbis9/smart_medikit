@@ -17,10 +17,16 @@ function splitLine(line: Line): PhotoLine[] {
   const gap = Math.max(8, (line.bbox.y1 - line.bbox.y0) * 1.05);
   for (const word of line.words) {
     if (!segment || word.bbox.x0 - segment.x1 > gap) {
-      segment = { text: word.text, confidence: word.confidence, ...word.bbox };
+      segment = {
+        text: word.text,
+        confidence: word.confidence,
+        words: [word],
+        ...word.bbox,
+      };
       segments.push(segment);
     } else {
       segment.text += ` ${word.text}`;
+      segment.words?.push(word);
       segment.confidence = Math.min(segment.confidence, word.confidence);
       segment.x1 = word.bbox.x1;
       segment.y0 = Math.min(segment.y0, word.bbox.y0);
@@ -48,6 +54,8 @@ export async function readPrescriptionPhoto(
     if (!context) throw new Error('OCR_IMAGE_UNAVAILABLE');
     context.fillStyle = '#fff';
     context.fillRect(0, 0, canvas.width, canvas.height);
+    // 작은 인쇄 글씨를 확대할 때 획이 끊기지 않도록 고품질 보간을 사용한다.
+    context.imageSmoothingQuality = 'high';
     context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   } finally {
     bitmap.close();
@@ -130,7 +138,9 @@ export async function readPrescriptionPhoto(
           return item.name !== '';
         }).length;
       }
-      return recognizedCount(refined) > recognizedCount(initial)
+      const extraNames = recognizedCount(refined) - recognizedCount(initial);
+      return extraNames > 0 ||
+        (extraNames === 0 && refined.length > initial.length)
         ? refined
         : initial;
     } finally {

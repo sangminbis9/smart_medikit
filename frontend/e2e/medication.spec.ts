@@ -108,6 +108,25 @@ async function mockMedicationApi(context: BrowserContext): Promise<MockApi> {
       }
       return;
     }
+    if (
+      path.endsWith('/medicine-products/links') &&
+      request.method() === 'GET'
+    ) {
+      // 복약 저장 테스트에 필요한 기본 품목 연결만 응답한다.
+      // 개별 식약처 동작은 아래 mockProducts에서 검증한다.
+      const links = server.state.plans.flatMap(function linkedPlan(plan) {
+        return plan.medicines.map(function linkedMedicine(medicine) {
+          return {
+            planId: plan.id,
+            medicineId: medicine.id,
+            productCode: '000000001',
+            productName: medicine.name,
+          };
+        });
+      });
+      await route.fulfill({ json: { links } });
+      return;
+    }
     await route.fulfill({ status: 404, json: { error: 'NOT_FOUND' } });
   });
   return server;
@@ -145,6 +164,83 @@ async function registerSimplePlan(page: Page, title: string): Promise<void> {
     .click();
   await expect(dialog).toHaveCount(0);
 }
+
+// 실제 브라우저 OCR로 합성 약봉투 한 장을 읽고 검토 후에만 저장하는 흐름을 검사한다.
+test('약봉투 사진은 브라우저에서 읽고 묶음 이름을 사용자에게 남긴다', async function importPhoto({
+  page,
+  context,
+}) {
+  test.setTimeout(120000);
+  const server = await mockMedicationApi(context);
+  if (publicMode) await page.goto('/schedule');
+  else await openSchedule(page);
+  const photo = await page.evaluate(async function drawSyntheticBag() {
+    const font = '500 46px "Noto Sans KR Variable"';
+    const strings = [
+      '약품명 / 성분',
+      '복약안내',
+      '가상알파정',
+      '가상베타정 300 mg',
+    ];
+    await document.fonts.load(font, strings.join(''));
+    const canvas = document.createElement('canvas');
+    canvas.width = 1000;
+    canvas.height = 440;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#111';
+    ctx.font = font;
+    ctx.fillText(strings[0], 80, 84);
+    ctx.fillText(strings[1], 585, 84);
+    ctx.fillText(strings[2], 80, 189);
+    ctx.fillText(strings[3], 80, 325);
+    return canvas.toDataURL('image/png').split(',')[1];
+  });
+  const writeMethods: string[] = [];
+  // 파일을 선택하거나 판독할 때 사진이나 원문을 보내는 요청이 없어야 한다.
+  page.on('request', function recordWrites(request) {
+    if (['POST', 'PUT', 'PATCH'].includes(request.method())) {
+      writeMethods.push(request.method());
+    }
+  });
+  await page.getByRole('button', { name: '사진으로 등록하기' }).click();
+  const scan = page.getByRole('dialog', { name: '사진으로 등록하기' });
+  await scan.getByLabel('약봉투 사진').setInputFiles({
+    name: 'synthetic-bag.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(photo, 'base64'),
+  });
+  await expect(scan.getByRole('img')).toBeVisible();
+  await scan.getByRole('button', { name: '입력', exact: true }).click();
+  const editor = page.getByRole('dialog', { name: '복용약 등록' });
+  const failure = scan.getByRole('alert');
+  await expect(editor.or(failure)).toBeVisible({ timeout: 95000 });
+  expect(await failure.allTextContents()).toEqual([]);
+  await expect(editor.getByLabel('묶음 이름')).toHaveValue('');
+  const names = editor.getByLabel('약 이름');
+  await expect(names).toHaveCount(2);
+  await expect(names.nth(0)).toHaveValue('가상알파정');
+  await expect(names.nth(1)).toHaveValue('가상베타정');
+  await expect(editor.getByLabel('함량').nth(1)).toHaveValue(/300\s?mg/i);
+  expect(writeMethods).toEqual([]);
+  expect(server.putRequests).toBe(0);
+  await editor.getByLabel('묶음 이름').fill('사진으로 입력한 처방');
+  await editor
+    .getByRole('button', { name: '복용약 등록', exact: true })
+    .click();
+  await expect(
+    page.getByRole('article', { name: '사진으로 입력한 처방' }),
+  ).toBeVisible();
+  expect(
+    server.state.plans[0].medicines.map(function nameAndDose(item) {
+      return [item.name, item.dose, item.timing];
+    }),
+  ).toEqual([
+    ['가상알파정', '', null],
+    ['가상베타정', '', null],
+  ]);
+});
 
 // 비밀번호 보호 설정에서는 기존 인증·공유·오류 시나리오를 유지한다.
 test.describe('공통 비밀번호 모드', function privateModeTests() {
@@ -505,11 +601,7 @@ test.describe('공통 비밀번호 모드', function privateModeTests() {
     ).toBeVisible();
     const savedState = structuredClone(server.state);
     const writes = server.putRequests;
-    await page
-      .locator('a[href="/device"]')
-      .filter({ visible: true })
-      .first()
-      .click();
+    await page.goto('/device');
     await page
       .getByRole('button', { name: '시연 데이터 보기', exact: true })
       .filter({ visible: true })
@@ -783,11 +875,7 @@ test.describe('완전 공개 시연 모드', function publicModeTests() {
     await openPublicSchedule(page);
     await registerSimplePlan(page, '합성 공개 서버 목록');
     const saved = structuredClone(server.state);
-    await page
-      .locator('a[href="/device"]')
-      .filter({ visible: true })
-      .first()
-      .click();
+    await page.goto('/device');
     await page
       .getByRole('button', { name: '시연 데이터 보기', exact: true })
       .filter({ visible: true })

@@ -6,7 +6,9 @@ import {
   type MedicationTiming,
 } from './medicationPlans';
 import { MedicationPlanForm } from './MedicationPlanForm';
+import { MedicationPhotoDialog } from './MedicationPhotoDialog';
 import { MedicationProductDialog } from './MedicationProductInfo';
+import type { PhotoMedicine } from './prescriptionPhoto';
 import type {
   MedicationProducts,
   ProductSuggestion,
@@ -62,6 +64,8 @@ export default function MedicationPlans({
   error?: string;
 }) {
   const [editing, setEditing] = useState<MedicationPlan | null>(null);
+  const [photoOpen, setPhotoOpen] = useState(false);
+  const [photoDraft, setPhotoDraft] = useState(false);
   const [deleting, setDeleting] = useState<MedicationPlan | null>(null);
   const [actionError, setActionError] = useState('');
   const [productTarget, setProductTarget] = useState<{
@@ -243,9 +247,31 @@ export default function MedicationPlans({
     setActionError('');
     setEditing(createMedicationPlan());
   }
+  // 사진에서 읽은 약 목록을 이름 없는 새 처방 묶음에 채운다.
+  function openPhotoDraft(items: PhotoMedicine[]) {
+    setPhotoOpen(false);
+    setPhotoDraft(true);
+    setEditing({
+      ...createMedicationPlan(),
+      medicines: items.map(function draftMedicine(item) {
+        return { ...item, id: crypto.randomUUID(), dose: '', timing: null };
+      }),
+    });
+  }
+  // 기존 수동 등록과 별도로 사진 선택창을 연다.
+  function addPhoto() {
+    if (disabled || pendingRef.current) return;
+    setActionError('');
+    setPhotoOpen(true);
+  }
+  // 사진을 가져오지 않고 선택창을 닫는다.
+  function closePhoto() {
+    setPhotoOpen(false);
+  }
   // 입력 중인 등록창을 닫는다.
   function closeEditor() {
     setEditing(null);
+    setPhotoDraft(false);
   }
   // 삭제 확인창을 닫고 이전 오류를 지운다.
   function closeDelete() {
@@ -461,15 +487,25 @@ export default function MedicationPlans({
             복용 중인 약 <span>{active.length}</span>
           </h2>
         </div>
-        <button
-          type="button"
-          className="primary-button"
-          onClick={addPlan}
-          disabled={disabled}
-        >
-          <Icon name="plus" />
-          복용약 등록
-        </button>
+        <div className="medication-add-actions">
+          <button
+            type="button"
+            className="primary-button"
+            onClick={addPlan}
+            disabled={disabled}
+          >
+            <Icon name="plus" />
+            복용약 등록
+          </button>
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={addPhoto}
+            disabled={disabled}
+          >
+            사진으로 등록하기
+          </button>
+        </div>
       </div>
       {storageLabel && (
         <p className="medication-storage-label">{storageLabel}</p>
@@ -506,6 +542,9 @@ export default function MedicationPlans({
           {error || actionError}
         </p>
       )}
+      {photoOpen && (
+        <MedicationPhotoDialog onClose={closePhoto} onRead={openPhotoDraft} />
+      )}
       {editing && (
         <MedicationPlanForm
           initial={editing}
@@ -513,6 +552,7 @@ export default function MedicationPlans({
           onClose={closeEditor}
           storageLabel={storageLabel}
           saveError={error}
+          photoDraft={photoDraft}
         />
       )}
       {productTarget && (

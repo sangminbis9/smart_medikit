@@ -228,6 +228,7 @@ export function MedicationPlanForm({
   onClose,
   storageLabel,
   saveError = '',
+  photoDraft = false,
 }: {
   initial: MedicationPlan;
   onSave: (
@@ -237,6 +238,7 @@ export function MedicationPlanForm({
   onClose: () => void;
   storageLabel: string;
   saveError?: string;
+  photoDraft?: boolean;
 }) {
   // 입력 중인 복사본을 만들어 저장 전 원래 목록을 바꾸지 않는다.
   const [draft, setDraft] = useState(function initialDraft() {
@@ -319,8 +321,9 @@ export function MedicationPlanForm({
           disabled={pending}
         >
           <p className="medication-form-intro">
-            한 번에 처방받은 여러 약을 하나로 묶어 관리해요. 복용법은 처방받은
-            내용대로 입력해 주세요.
+            {photoDraft
+              ? '묶음 이름을 입력하고, 약 이름과 함량을 약봉투와 대조해 주세요. 비어 있거나 빠진 약은 직접 입력해 주세요.'
+              : '한 번에 처방받은 여러 약을 하나로 묶어 관리해요. 복용법은 처방받은 내용대로 입력해 주세요.'}
           </p>
           <section
             className="medication-form-section"

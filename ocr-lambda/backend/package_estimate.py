@@ -4,7 +4,7 @@ import logging
 import re
 
 from .hybrid_matching import _brand_and_form, _maker, _plausible, _rows
-from .image_ocr import box_overlap
+from .image_ocr import adjacent, box_overlap
 from .mfds import ApiError
 from .package_evidence import official_package_fields
 from .permit_cache import recent_permit
@@ -194,8 +194,89 @@ def candidate_detail(matcher, row):
         return detail, cached
 
 
-# 이름 점수가 충분한 후보를 속성으로 재정렬하고 현재 공식 상세에서 품목을 확인한다.
-def estimate_package(review, lines, error, context=None):
+# 상표 오른쪽에 작게 인쇄된 성분은 상표 높이 안에 붙어 있을 때만 연결한다.
+def title_neighbor(title, part):
+    if adjacent(title, part) or adjacent(title, part, below=True):
+        return True
+    x1, y1, x2, y2 = title["box"]
+    left, top, right, bottom = part["box"]
+    height = y2 - y1
+    return (
+        y1 <= top < bottom <= y2 and bottom - top >= 0.12 * height
+        and left >= (x1 + x2) / 2 and abs(left - x2) <= 0.4 * height and right > x2
+    )
+
+
+# 상표에 붙어 있는 별도 인쇄 영역만 구분 근거로 쓴다. 포장 수량은 숫자 표지로 쓰지 않는다.
+def sibling_evidence(review, lines, hypotheses, products):
+    regions = getattr(review, "regions", None) or lines
+    threshold = max(0.9, getattr(review.matcher, "min_score", 0.9))
+    labels = {}
+    for code, row in products.items():
+        title, _, note = normalize_name(row["ITEM_NAME"]).partition("(")
+        fields = name_fields(title)
+        labels[code] = (fields["name"], note.rstrip(")"))
+    selected = {}
+    ambiguous = False
+    for h in hypotheses:
+        brand = h["name"]
+        if len(h["parts"]) != 1 or h["score"] < threshold or not h["strong"]:
+            continue
+        family = {k: v for k, v in labels.items() if v[0].startswith(brand)}
+        names = {name for name, _ in family.values()}
+        if brand not in names:
+            continue
+        if not any(re.fullmatch(r"\d{2,4}[가-힣a-z]{3,}", name[len(brand):]) for name in names):
+            continue
+        nearby = {
+            normalize_name(p["text"]).strip("()")
+            for p in regions
+            if p["score"] >= threshold and title_neighbor(h, p)
+        }
+        numbers = {t for t in nearby if re.fullmatch(r"[0-9]{2,4}", t)}
+        hits, partial = {}, False
+        # 숫자 없는 다른 변형명까지 온전히 읽혔다면 기존 복합 제목 대조를 유지한다.
+        other_title = False
+        for code, (name, note) in family.items():
+            suffix = name[len(brand):]
+            split = re.fullmatch(r"(\d{2,4})([가-힣a-z]{3,})", suffix)
+            if split:
+                number, ingredient = split.groups()
+                if number in nearby or ingredient in nearby:
+                    partial = True
+                if (number in nearby and ingredient in nearby) or suffix in nearby:
+                    hits[code] = brand + number + ingredient
+            elif not suffix and re.fullmatch(r"[가-힣a-z]{3,}", note) and note in nearby:
+                hits[code] = brand
+            elif suffix and suffix in nearby:
+                other_title = True
+        if other_title:
+            if hits or partial:
+                return None, None
+            continue
+        # 구분 단서가 빠졌을 때 상표만으로 기본형을 선택하지 않는다.
+        if not hits:
+            ambiguous |= partial or not any(
+                other["name"] in names - {brand}
+                and other["strong"] and same_title(h, other) for other in hypotheses
+            )
+            continue
+        if len(hits) != 1:
+            return None, None
+        code, observed = hits.popitem()
+        expected = set(re.findall(r"\d+", observed[len(brand):]))
+        if numbers - expected or (observed == brand and partial):
+            return None, None
+        selected[code] = dict(h, name=observed)
+    if len(selected) == 1:
+        return next(iter(selected.items()))
+    if selected or ambiguous:
+        return None, None
+    return None
+
+
+# 첫 판독은 이미 검색된 공식 후보만 대조하고 불충분하면 기존 재판독을 계속한다.
+def estimate_package(review, lines, error, context=None, *, early=False):
     if error.code not in ESTIMATABLE or (error.retryable and error.code != "API_RESULT_LIMIT"):
         logging.getLogger(__name__).warning("candidate_selection skipped reason=%s retryable=%s", error.code, error.retryable)
         return None
@@ -207,7 +288,7 @@ def estimate_package(review, lines, error, context=None):
         logging.getLogger(__name__).warning("candidate_selection skipped reason=INVALID_HYPOTHESES count=%d", len(hypotheses))
         return None
     try:
-        rows = candidate_rows(review, hypotheses)
+        rows = _rows(review.matcher) if early else candidate_rows(review, hypotheses)
     except RecognitionError:
         logging.getLogger(__name__).warning("candidate_selection failed reason=SEARCH_ERROR")
         return None
@@ -222,12 +303,26 @@ def estimate_package(review, lines, error, context=None):
         code = item["ITEM_SEQ"]
         if unique.setdefault(code, item) != item:
             conflicting.add(code)
+    sibling = sibling_evidence(review, lines, hypotheses, unique)
+    if sibling and not sibling[0]:
+        logging.getLogger(__name__).warning("candidate_selection deferred reason=VARIANT_UNCLEAR")
+        return None
+    if early and not sibling:
+        return None
+    # 조기 종료는 떨어진 다른 제목이 의심돼도 금지한다. 재판독 후에는 아래 공식 품목 대조를 쓴다.
+    if early:
+        try:
+            review.check_separate_titles(sibling[1])
+        except RecognitionError:
+            return None
     ranked = []
     for code, row in unique.items():
+        if sibling and code != sibling[0]:
+            continue
         fields = candidate_fields(row)
         if code in conflicting or not fields:
             continue
-        for h in hypotheses:
+        for h in ([sibling[1]] if sibling else hypotheses):
             similarity = score(h["name"], row["ITEM_NAME"])
             if similarity < (0.73 if len(h["name"]) <= 2 else 0.64):
                 continue
@@ -273,8 +368,8 @@ def estimate_package(review, lines, error, context=None):
         if not fields or attribute_points(h, fields) is None:
             continue
         logging.getLogger(__name__).warning(
-            "candidate_selection selected name_similarity=%.3f reason=%s source=%s",
-            similarity, error.code, "SNAPSHOT" if cached else "LIVE",
+            "candidate_selection selected name_similarity=%.3f reason=%s source=%s variant=%s early=%s",
+            similarity, error.code, "SNAPSHOT" if cached else "LIVE", bool(sibling), early,
         )
         return {
             **({"cached_medicine": cached} if cached else {}),

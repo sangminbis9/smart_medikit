@@ -404,6 +404,38 @@ def test_package_search_module_is_in_deployment_bundle():
     assert 'package_matching' in PACKAGE_OCR_MODULES
 
 
+# 운영 판독기의 최초 실패 뒤에만 조기 대조를 붙이고 재판독과 저장기는 유지한다.
+def test_variant_patch_scope(monkeypatch):
+    reader = """# 첫 판독 실패 후 기존 재판독을 수행한다.
+def match(review, lines, context):
+    for index in range(4):
+        try:
+            return review.checked(lines)
+        except Exception as caught:
+            if not caught:
+                raise
+            else:
+                error = caught
+            # 기존 검증을 통과하지 못한 첫 화면
+            review.retry()
+"""
+    image = "reader = dict(\n                enable_mkldnn=False,\n)"
+    original = deploy.replace_files(_empty_zip(), {
+        "backend/verified_package.py": reader,
+        "backend/image_ocr.py": image,
+        "backend/storage.py": b"original",
+    })
+    with pytest.raises(ValueError, match="UNREVIEWED_OCR_VERSION"):
+        deploy.prepare_variant_zip(original)
+    monkeypatch.setattr(deploy, "VARIANT_BASE_ZIP_HASH", hashlib.sha256(original).hexdigest())
+    with zipfile.ZipFile(io.BytesIO(deploy.prepare_variant_zip(original))) as archive:
+        source = archive.read("backend/verified_package.py").decode()
+        assert source.index("review.checked") < source.index("early=True") < source.index("review.retry")
+        assert 'index == 0 and review.policy == "off"' in source
+        assert b"cpu_threads=1" in archive.read("backend/image_ocr.py")
+        assert archive.read("backend/storage.py") == b"original"
+
+
 # 검토한 운영 ZIP만 수정하고 저장 예외의 민감한 응답을 노출하지 않는다.
 def test_snapshot_zip_preserves_reader_and_logs_only_error_code(monkeypatch, capsys, tmp_path):
     handler = '''# 합성 저장 실패를 재현한다.

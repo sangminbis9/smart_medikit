@@ -17,6 +17,7 @@ ESTIMATE_BASE_ZIP_HASH = "f95a6ebf7e42f804b7e396651a22911e1d9049b0c5785c3f40b6c1
 CANDIDATE_BASE_ZIP_HASH = "0a130603e43ebc003a38c002b5e526b976117d31ae8ef000d1fd773dff8dd34d"
 RETURN_BASE_ZIP_HASH = "f52bffae9df10914256b3888c6fea1f150c25de33a6332b0af1364a01f813ead"
 SNAPSHOT_BASE_ZIP_HASH = "c3f768eefa0e85ade90f862bd4d325420578876cec6a6add4597b6c8a90edfb0"
+VARIANT_BASE_ZIP_HASH = "470a86389176507608ac64b67257b8e58ce9a1e6dab422ca4f0479441f2808a1"
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_OCR_MODULES = (
     "diagnostics", "image_ocr", "mfds", "pi_package", "recognition", "package_matching",
@@ -360,6 +361,32 @@ def prepare_snapshot_zip(original):
     return replace_files(original, replacements)
 
 
+# 기존 판독기와 공식 검증을 보존하고 구분 단서가 명확할 때만 반복 추론을 줄인다.
+def prepare_variant_zip(original):
+    if hashlib.sha256(original).hexdigest() != VARIANT_BASE_ZIP_HASH:
+        raise ValueError("UNREVIEWED_OCR_VERSION")
+    with zipfile.ZipFile(io.BytesIO(original)) as archive:
+        reader = archive.read("backend/verified_package.py").decode()
+        image = archive.read("backend/image_ocr.py").decode()
+    marker = "                error = caught\n            # 기존 검증을 통과하지 못한 첫 화면"
+    reader = replace_checked(reader, marker, '''                error = caught
+            if index == 0 and review.policy == "off":
+                candidate = estimate_package(review, lines, error, context, early=True)
+                if candidate:
+                    return {"estimated_product": candidate}
+            # 기존 검증을 통과하지 못한 첫 화면''')
+    image = replace_checked(image, "                enable_mkldnn=False,",
+                            "                enable_mkldnn=False,\n                cpu_threads=1,")
+    replacements = {
+        "backend/verified_package.py": reader.encode(),
+        "backend/image_ocr.py": image.encode(),
+        "backend/package_estimate.py": (ROOT / "ocr-lambda/backend/package_estimate.py").read_bytes(),
+    }
+    for name, content in replacements.items():
+        compile(content, name, "exec")
+    return replace_files(original, replacements)
+
+
 # 검토한 운영판에서 첫 전체 프레임과 마지막 보류 처리 위치만 보완한다.
 def _patch_verified_package(source):
     prediction = b"            fresh = self._predict(image, box, package=True, scale_factor=scale, refined=index == 3)"
@@ -494,7 +521,9 @@ def deploy(apply=False, activity_only=False, ocr_only=False, candidate=False):
         with urllib.request.urlopen(function["Code"]["Location"], timeout=30) as response:
             original = response.read()
         if name == "inha-capstone-02-ocr":
-            if ocr_only and hashlib.sha256(original).hexdigest() == SNAPSHOT_BASE_ZIP_HASH:
+            if ocr_only and hashlib.sha256(original).hexdigest() == VARIANT_BASE_ZIP_HASH:
+                code = prepare_variant_zip(original)
+            elif ocr_only and hashlib.sha256(original).hexdigest() == SNAPSHOT_BASE_ZIP_HASH:
                 code = prepare_snapshot_zip(original)
             elif ocr_only and hashlib.sha256(original).hexdigest() == RETURN_BASE_ZIP_HASH:
                 code = prepare_return_zip(original)

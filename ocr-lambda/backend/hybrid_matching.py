@@ -2,7 +2,7 @@
 
 import re
 
-from .bedrock_vision import review_package, vision_policy
+from .gemini_vision import review_package, vision_policy
 from .image_ocr import box_overlap
 from .package_evidence import normalize_strength, official_package_fields, package_hypotheses
 from .package_matching import korean_query, next_fragment

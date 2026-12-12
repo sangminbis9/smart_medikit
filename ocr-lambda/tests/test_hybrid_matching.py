@@ -18,15 +18,15 @@ from test_package_retry import package_photo, sloped_line
 from test_pipeline import dependencies, event
 from test_recognition import line, product
 
-from backend import bedrock_vision, hybrid_matching
+from backend import gemini_vision, hybrid_matching
 
 
 # 실제 외부 모델 요청에 도달하지 않도록 시험용 어댑터를 명시적으로 주입한다.
 @pytest.fixture(autouse=True)
 def offline(monkeypatch):
     monkeypatch.delenv("OCR_MFDS_INDEX_PATH", raising=False)
-    monkeypatch.setenv("OCR_BEDROCK_POLICY", "off")
-    monkeypatch.setattr(bedrock_vision, "_converse", Mock(side_effect=AssertionError))
+    monkeypatch.setenv("OCR_GEMINI_POLICY", "off")
+    monkeypatch.setattr(gemini_vision, "_generate", Mock(side_effect=AssertionError))
 
 
 # 읽힌 글자와 실제 조회한 가상 카탈로그를 분리해 여러 배율에 같은 판독을 반환한다.
@@ -43,19 +43,15 @@ def run(lines, rows, *, metrics=None, mode="hybrid"):
     )
 
 
-# 합성 포장에 한해 콘버스 전송을 가로채고 JSON 검증은 실제 코드를 통과하게 한다.
+# 합성 포장에 한해 Gemini 전송을 가로채고 JSON 검증은 실제 코드를 통과하게 한다.
 def allow_vision(monkeypatch, name, policy="fallback", dose=500):
+    monkeypatch.setenv("GEMINI_API_KEY", "synthetic")
     for key, value in {
         "POLICY": policy,
-        "APPROVED_SCOPE": "apac",
-        "MODEL_ID": "apac.amazon.nova-lite-v1:0",
-        "REGION": "ap-northeast-2",
-        "INPUT_USD_PER_MILLION": "1",
-        "OUTPUT_USD_PER_MILLION": "2",
-        "MAX_USD": "0.03",
+        "FREE_TIER_CONFIRMED": "true",
         "APPROVED_SHA256": hashlib.sha256(package_photo()).hexdigest(),
     }.items():
-        monkeypatch.setenv("OCR_BEDROCK_" + key, value)
+        monkeypatch.setenv("OCR_GEMINI_" + key, value)
     data = {
         "product_name_candidates": [name],
         "dosage_form": "정",
@@ -69,12 +65,16 @@ def allow_vision(monkeypatch, name, policy="fallback", dose=500):
         ],
     }
     answer = {
-        "stopReason": "end_turn",
-        "usage": {"inputTokens": 1200, "outputTokens": 100},
-        "output": {"message": {"content": [{"text": json.dumps(data)}]}},
+        "usageMetadata": {"promptTokenCount": 1200, "candidatesTokenCount": 100},
+        "candidates": [
+            {
+                "finishReason": "STOP",
+                "content": {"role": "model", "parts": [{"text": json.dumps(data)}]},
+            }
+        ],
     }
-    client = Mock(return_value=answer)
-    monkeypatch.setattr(bedrock_vision, "_converse", client)
+    client = Mock(return_value=(200, answer))
+    monkeypatch.setattr(gemini_vision, "_generate", client)
     return client
 
 
@@ -301,24 +301,47 @@ def test_title_reread_rejects_unsupported_variants(old, first, second, score):
     assert not reader.reread_package_titles(read_image(package_photo()), [title], 0.9)
 
 
-# 유효한 Pi 이벤트는 같은 식별자로 원자 저장기 검증을 통과하고 실패 시 제품을 저장하지 않는다.
-@pytest.mark.parametrize("success", [True, False])
-def test_pi_s3_to_storage(success):
+# Pi 포장에서 기존 판독과 보조 판독의 성공·차단·한도 초과가 저장 경계까지 이어지는지 확인한다.
+@pytest.mark.parametrize(
+    "case,success,calls",
+    [
+        ("exact", True, 0),
+        ("unknown", False, 0),
+        ("gemini", True, 1),
+        ("quota", False, 1),
+        ("unapproved", False, 0),
+    ],
+)
+def test_pi_s3_to_storage(monkeypatch, case, success, calls):
     deps = dependencies({"session-id": "session1", "event-id": "pi_1"})
     data = package_photo()
     deps["s3"].get_object.return_value.update(Body=io.BytesIO(data), ContentLength=len(data))
     deps["ocr"] = PackageReader()
-    deps["ocr"]._predict = Mock(return_value=[line("지르텍정" if success else "가려진이름")])
+    if case in {"exact", "unknown"}:
+        client = gemini_vision._generate
+        lines = [line("지르텍정" if success else "가려진이름")]
+    else:
+        lines = typo()
+        deps["api"].search = CatalogReplay([product("디아로펜정500mg")]).search
+        client = allow_vision(monkeypatch, "디아로펜")
+        if case == "quota":
+            client.return_value = (429, None)
+        elif case == "unapproved":
+            monkeypatch.delenv("OCR_GEMINI_APPROVED_SHA256")
+    deps["ocr"]._predict = Mock(return_value=lines)
     e = event()
     e["Records"][0]["s3"]["object"]["key"] = "ocr-input/session1/package.jpg"
     if not success:
         with pytest.raises(RuntimeError, match="RECOGNITION_BATCH_FAILED"):
             process_records(e, **deps)
+        assert client.call_count == calls
         deps["store"].fail.assert_called_once()
         deps["store"].finish.assert_not_called()
         return
     assert process_records(e, **deps)["processed"] == 1
+    assert client.call_count == calls
     args = deps["store"].finish.call_args.args
     assert args[0] == "pi_1"
     validate_result(args[2])
     assert "raw_titles" not in args[2] and "observed" not in args[2]
+    assert "vision" not in args[2] and "usageMetadata" not in str(args[2])

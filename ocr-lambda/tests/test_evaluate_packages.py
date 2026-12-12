@@ -51,7 +51,8 @@ def test_metrics_denominators_and_top_k(tmp_path, monkeypatch):
             metrics["vision"] = {
                 "calls": 1,
                 "elapsed_ms": 221,
-                "estimated_usd": 0.04,
+                "input_tokens": 1200,
+                "output_tokens": 250,
                 "status": "SUPPORTED",
             }
             raise RecognitionError("matching", "AMBIGUOUS_PRODUCT")
@@ -66,25 +67,32 @@ def test_metrics_denominators_and_top_k(tmp_path, monkeypatch):
     assert result["auto_precision"] == result["correct_auto_rate"] == 0.5
     assert result["wrong_auto_rate"] == result["review_rate"] == result["failed_rate"] == 0.25
     assert result["mean_ms"] == 2500 and result["p95_ms"] == 4000
-    assert result["bedrock_calls_per_image"] == 0.25
-    assert result["estimated_usd_per_image"] == 0.01
-    assert result["bedrock_mean_ms"] == 221
+    assert result["gemini_calls"] == result["gemini_supported"] == 1
+    assert result["gemini_calls_per_image"] == 0.25
+    assert result["gemini_input_tokens"] == 1200
+    assert result["gemini_output_tokens"] == 250
+    assert result["gemini_mean_ms"] == 221
+    assert "estimated_usd_per_image" not in result
     previous = result | {"correct_auto_rate": 0.25, "wrong_auto_rate": 0}
     diff = bench.vision_deltas({"fuzzy": previous, "hybrid": result})["hybrid"]
     assert diff["correct_auto_rate"] == diff["wrong_auto_rate"] == 0.25
 
 
-# 호출 장애로 비용을 알 수 없을 때나 정답 라벨이 없을 때 0으로 오해하지 않게 한다.
-def test_unknown_cost_and_empty_denominator(tmp_path):
-    cases = bench.load_cases(inputs(tmp_path, [None]))
+# 호출 장애로 토큰 수를 알 수 없을 때나 정답 라벨이 없을 때 0으로 오해하지 않게 한다.
+def test_unknown_usage_and_empty_denominator(tmp_path):
+    cases = bench.load_cases(inputs(tmp_path, [None, None]))
 
-    # 장애 신호에 비용 미상 상태를 넣는다.
-    def unavailable(*args, **kwargs):
-        kwargs["metrics"]["vision"] = {"calls": 1, "elapsed_ms": 32}
+    # 응답이 하나라도 누락되면 일부 사용량을 합계로 표시하지 않는다.
+    def unavailable(data, *args, **kwargs):
+        vision = {"calls": 1, "elapsed_ms": 32}
+        if data.endswith(b"0"):
+            vision.update(input_tokens=300, output_tokens=60)
+        kwargs["metrics"]["vision"] = vision
         raise RecognitionError("matching", "NO_PRODUCT_NAME")
 
     result = bench.evaluate(Mock(match_package=unavailable), Mock(), cases, "vision")
-    assert result["estimated_usd_per_image"] is None
+    assert result["gemini_calls"] == 2 and result["gemini_supported"] == 0
+    assert result["gemini_input_tokens"] is result["gemini_output_tokens"] is None
     assert result["auto_precision"] is result["top1"] is result["raw_name_accuracy"] is None
     assert result["review_rate"] == 1
     assert bench.vision_deltas({"baseline": result, "vision": result}) == {"vision": None}
@@ -138,13 +146,13 @@ def test_cli_offline_by_default(tmp_path, monkeypatch, capsys):
     catalog = tmp_path / "catalog.json"
     catalog.write_text(json.dumps([{"ITEM_SEQ": "900000001", "ITEM_NAME": "합성약정"}]))
     monkeypatch.setattr("sys.argv", ["bench", str(manifest), "--catalog", str(catalog)])
-    monkeypatch.setenv("OCR_BEDROCK_POLICY", "always")
+    monkeypatch.setenv("OCR_GEMINI_POLICY", "always")
     live = Mock()
     monkeypatch.setattr(bench, "MfdsClient", live)
 
     # 터미널에는 모델 내부 출력과 사진 이름이 남지 않아야 한다.
     def match(*args, **kwargs):
-        assert os.environ["OCR_BEDROCK_POLICY"] == "off"
+        assert os.environ["OCR_GEMINI_POLICY"] == "off"
         print("SENSITIVE_TEST_DATA")
         return {"product_code": "900000001"}
 
@@ -155,4 +163,16 @@ def test_cli_offline_by_default(tmp_path, monkeypatch, capsys):
     assert not captured.err
     assert set(json.loads(captured.out)["metrics"]) == {"baseline", "fuzzy"}
     assert "SENSITIVE_TEST_DATA" not in captured.out and "900000001" not in captured.out
-    assert os.environ["OCR_BEDROCK_POLICY"] == "always"
+    assert os.environ["OCR_GEMINI_POLICY"] == "always"
+
+
+# Vision 방식 선택만으로 환경의 외부 전송 설정을 활성화하지 않는다.
+def test_cli_requires_explicit_gemini_policy(monkeypatch, capsys):
+    monkeypatch.setenv("OCR_GEMINI_POLICY", "always")
+    monkeypatch.setattr("sys.argv", ["bench", "labels.json", "--live-mfds", "--modes", "vision"])
+    reader = Mock()
+    monkeypatch.setattr(bench, "PackageReader", reader)
+    with pytest.raises(SystemExit) as error:
+        bench.main()
+    assert error.value.code == 2 and "Gemini" in capsys.readouterr().err
+    reader.assert_not_called()

@@ -416,10 +416,13 @@ def _empty_zip():
 # 원래 ZIP에 없는 소스 경로를 참조하지 않고도 Pi 전용 모듈과 기존 진입점이 연결된다.
 def test_ocr_zip_imports_and_keeps_original_storage(reviewed_ocr_zip, tmp_path, monkeypatch):
     replacements = deploy.prepare_ocr_files(reviewed_ocr_zip, include_package=True)
-    payload = deploy.replace_files(reviewed_ocr_zip, replacements)
+    legacy = deploy.replace_files(reviewed_ocr_zip, {"medikit_package_ocr/bedrock_vision.py": b""})
+    payload = deploy.prepare_ocr_zip(legacy, include_package=True)
     with zipfile.ZipFile(io.BytesIO(payload)) as archive:
         assert archive.testzip() is None
         assert len(archive.namelist()) == len(set(archive.namelist()))
+        assert "medikit_package_ocr/bedrock_vision.py" not in archive.namelist()
+        assert "medikit_package_ocr/gemini_vision.py" in archive.namelist()
         assert archive.read("backend/storage.py") == b"DynamoStore = object\n"
         assert archive.read("other.bin") == b"\x00\xff\x80"
     # 이미 패치한 ZIP을 다시 준비해도 중복 분기·모듈이 생기지 않는다.
@@ -439,6 +442,73 @@ def test_ocr_zip_imports_and_keeps_original_storage(reviewed_ocr_zip, tmp_path, 
             assert loaded.__file__.startswith(str(path))
         item = entry.identify([{"lines": []}], None, verified_product={"ITEM_SEQ": "900000001"})
         assert item == {"recognition_status": "SUCCEEDED", "product_code": "900000001"}
+
+
+# 운영판의 독립 교정 규칙을 합성 값으로 표시하고 테스트에서만 이 ZIP을 승인한다.
+@pytest.fixture
+def dedicated_ocr_zip(reviewed_ocr_zip, monkeypatch):
+    # 외부 저장기 없이도 새 판독기의 상대 import를 실제 공통 모듈로 점검한다.
+    shared = {
+        f"backend/{name}.py": (deploy.ROOT / "ocr-lambda/backend" / f"{name}.py").read_bytes()
+        for name in ("recognition", "image_ocr", "mfds", "package_evidence", "package_matching")
+    }
+    payload = deploy.replace_files(
+        reviewed_ocr_zip,
+        {
+            **shared,
+            "backend/verified_package.py": b"from .hybrid_matching import review_package\n",
+            "backend/hybrid_matching.py": (
+                b"from .bedrock_vision import review_package, vision_policy\r\n"
+                b"dedicated_correction = True\r\n"
+            ),
+            "backend/bedrock_vision.py": b"",
+        },
+    )
+    monkeypatch.setattr(deploy, "VERIFIED_OCR_ZIP_HASH", hashlib.sha256(payload).hexdigest())
+    return payload
+
+
+# 검토한 운영판은 기존 소스를 보존하며 새 모듈로 연결되고 일반 배포에서는 그대로 유지된다.
+def test_dedicated_ocr_switches_only_vision(dedicated_ocr_zip, tmp_path, monkeypatch):
+    assert deploy.prepare_ocr_zip(dedicated_ocr_zip, include_package=False) == dedicated_ocr_zip
+    payload = deploy.prepare_ocr_zip(dedicated_ocr_zip, include_package=True)
+    with (
+        zipfile.ZipFile(io.BytesIO(dedicated_ocr_zip)) as before,
+        zipfile.ZipFile(io.BytesIO(payload)) as after,
+    ):
+        assert after.testzip() is None
+        assert set(before.namelist()) - set(after.namelist()) == {"backend/bedrock_vision.py"}
+        assert set(after.namelist()) - set(before.namelist()) == {"backend/gemini_vision.py"}
+        for name in set(after.namelist()).intersection(before.namelist()):
+            expected = before.read(name)
+            if name == "backend/hybrid_matching.py":
+                expected = expected.replace(b".bedrock_vision", b".gemini_vision")
+            assert after.read(name) == expected
+    path = tmp_path / "dedicated-ocr.zip"
+    path.write_bytes(payload)
+    monkeypatch.syspath_prepend(str(path))
+    with patch.dict(sys.modules):
+        for name in tuple(sys.modules):
+            if name.partition(".")[0] == "backend":
+                del sys.modules[name]
+        loaded = importlib.import_module("backend.verified_package")
+        assert loaded.review_package.__module__ == "backend.gemini_vision"
+
+
+# 저장기만 달라져도 승인되지 않은 운영 ZIP에는 구형 패치와 새 판독기를 모두 적용하지 않는다.
+@pytest.mark.parametrize("include_package", [True, False])
+def test_dedicated_ocr_rejects_drift(dedicated_ocr_zip, include_package):
+    changed = deploy.replace_files(dedicated_ocr_zip, {"backend/storage.py": b"changed = True\n"})
+    with pytest.raises(ValueError, match="UNREVIEWED_OCR_VERSION"):
+        deploy.prepare_ocr_zip(changed, include_package)
+
+
+# 해시를 갱신할 때도 예상한 의존성 한 줄이 없으면 패키지 생성을 멈춘다.
+def test_dedicated_ocr_rejects_changed_import(dedicated_ocr_zip, monkeypatch):
+    changed = deploy.replace_files(dedicated_ocr_zip, {"backend/hybrid_matching.py": b""})
+    monkeypatch.setattr(deploy, "VERIFIED_OCR_ZIP_HASH", hashlib.sha256(changed).hexdigest())
+    with pytest.raises(ValueError, match="UNREVIEWED_OCR_VERSION"):
+        deploy.prepare_ocr_zip(changed, include_package=True)
 
 
 # 호환 어댑터만 준비하면 기존 품목 조회 모듈과 본문은 교체하지 않는다.

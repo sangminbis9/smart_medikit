@@ -103,7 +103,8 @@ def ratio(value, count):
 def evaluate(reader, api_factory, cases, mode):
     correct = wrong = review = failed = top1 = top5 = raw_hits = 0
     positives = titles = calls = supported = 0
-    costs, elapsed, model_times = [], [], []
+    elapsed, model_times = [], []
+    input_tokens, output_tokens = [], []
     for path, digest, expected, title in cases:
         data = path.read_bytes()
         if hashlib.sha256(data).hexdigest() != digest:
@@ -142,8 +143,11 @@ def evaluate(reader, api_factory, cases, mode):
             calls += vision["calls"]
             supported += vision.get("status") == "SUPPORTED"
             model_times.append(vision["elapsed_ms"])
-            if vision.get("estimated_usd") is not None:
-                costs.append(vision["estimated_usd"])
+            # 오류 응답에 사용량이 누락되면 전체 토큰 수를 과소 집계하지 않는다.
+            if vision.get("input_tokens") is not None:
+                input_tokens.append(vision["input_tokens"])
+            if vision.get("output_tokens") is not None:
+                output_tokens.append(vision["output_tokens"])
     n = len(cases)
     return {
         "images": n,
@@ -161,11 +165,12 @@ def evaluate(reader, api_factory, cases, mode):
         "failed_rate": failed / n,
         "mean_ms": statistics.mean(elapsed),
         "p95_ms": sorted(elapsed)[math.ceil(n * 0.95) - 1],
-        "bedrock_calls": calls,
-        "bedrock_supported": supported,
-        "bedrock_calls_per_image": calls / n,
-        "bedrock_mean_ms": statistics.mean(model_times) if model_times else None,
-        "estimated_usd_per_image": sum(costs) / n if len(costs) == calls else None,
+        "gemini_calls": calls,
+        "gemini_supported": supported,
+        "gemini_calls_per_image": calls / n,
+        "gemini_mean_ms": statistics.mean(model_times) if model_times else None,
+        "gemini_input_tokens": sum(input_tokens) if len(input_tokens) == calls else None,
+        "gemini_output_tokens": sum(output_tokens) if len(output_tokens) == calls else None,
     }
 
 
@@ -176,7 +181,7 @@ def vision_deltas(results):
         if before not in results or after not in results:
             continue
         old, new = results[before], results[after]
-        if not new["bedrock_supported"]:
+        if not new["gemini_supported"]:
             differences[after] = None
             continue
         differences[after] = {
@@ -186,13 +191,12 @@ def vision_deltas(results):
                 "wrong_auto_rate",
                 "review_rate",
                 "mean_ms",
-                "estimated_usd_per_image",
             )
         }
     return differences
 
 
-# 라이브 식약처와 Bedrock은 각각 명시적으로 켜고 저장소 또는 S3를 호출하지 않는다.
+# 라이브 식약처와 Gemini는 각각 명시적으로 켜고 저장소 또는 S3를 호출하지 않는다.
 def main():
     parser = argparse.ArgumentParser(description="약품 포장 판독 비교 평가")
     parser.add_argument("manifest", type=Path)
@@ -205,7 +209,7 @@ def main():
     live_vision = args.vision_policy != "off"
     modes = args.modes or (MODES if live_vision else MODES[:2])
     if len(set(modes)) != len(modes) or (not live_vision and set(modes) & set(MODES[2:])):
-        parser.error("중복된 방식 또는 명시적 Bedrock 정책이 없는 Vision 평가입니다.")
+        parser.error("중복된 방식 또는 명시적 Gemini 정책이 없는 Vision 평가입니다.")
     try:
         cases = load_cases(args.manifest)
         if (live_vision or args.live_mfds) and len(cases) > 10:
@@ -221,7 +225,7 @@ def main():
             return catalog or MfdsClient(os.environ["MFDS_API_KEY"])
 
         policy = {
-            "OCR_BEDROCK_POLICY": args.vision_policy,
+            "OCR_GEMINI_POLICY": args.vision_policy,
             "OCR_DIAGNOSTICS": "0",
             "PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK": "True",
         }

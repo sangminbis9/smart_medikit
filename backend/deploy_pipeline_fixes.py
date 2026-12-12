@@ -11,10 +11,11 @@ ACCOUNT = "842544789367"
 REGION = "ap-northeast-2"
 OCR_HASH = "84fc7cd0cc7848293a9d7223583bec82b5fda275044b136fb626bd5ff4e0a7db"
 OCR_RECOGNITION_HASH = "bf9e33c045da0afd3e08fbfaeadc66cc2ce8c445a004e7090becfe891ff47aa7"
+VERIFIED_OCR_ZIP_HASH = "ce252246cb071fc17b2eabdd77b8f2633c73f6c37c8f9a70d4d4b18fb5298e4a"
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_OCR_MODULES = (
     "diagnostics", "image_ocr", "mfds", "pi_package", "recognition", "package_matching",
-    "package_evidence", "product_index", "bedrock_vision", "hybrid_matching",
+    "package_evidence", "product_index", "gemini_vision", "hybrid_matching",
 )
 
 
@@ -108,19 +109,33 @@ def patch_verified_enrichment(source):
     return source
 
 
-# 원래 ZIP의 의존성과 나머지 파일을 보존하고 지정된 소스만 치환한다.
-def replace_files(original, replacements):
+# 원래 ZIP의 의존성과 나머지 파일을 보존하고 지정된 소스만 치환·제외한다.
+def replace_files(original, replacements, *, remove=()):
     result = io.BytesIO()
     with (
         zipfile.ZipFile(io.BytesIO(original)) as source,
         zipfile.ZipFile(result, "w", zipfile.ZIP_DEFLATED) as output,
     ):
-        for name in source.namelist():
-            if name not in replacements:
-                output.writestr(name, source.read(name))
+        for member in source.infolist():
+            if member.filename not in replacements and member.filename not in remove:
+                output.writestr(member, source.read(member))
         for name, content in replacements.items():
             output.writestr(name, content)
     return result.getvalue()
+
+
+# 별도 운영판의 교정·저장 로직을 유지하고 검토한 ZIP의 판독기 연결 한 줄만 바꾼다.
+def _verified_vision_files(original, archive):
+    if hashlib.sha256(original).hexdigest() != VERIFIED_OCR_ZIP_HASH:
+        raise ValueError("UNREVIEWED_OCR_VERSION")
+    matcher = archive.read("backend/hybrid_matching.py")
+    previous = b"from .bedrock_vision import review_package, vision_policy"
+    if matcher.splitlines().count(previous) != 1 or matcher.count(b"bedrock_vision") != 1:
+        raise ValueError("UNREVIEWED_OCR_VERSION")
+    return {
+        "backend/hybrid_matching.py": matcher.replace(b".bedrock_vision", b".gemini_vision"),
+        "backend/gemini_vision.py": (ROOT / "ocr-lambda/backend/gemini_vision.py").read_bytes(),
+    }
 
 
 # 내려받은 ZIP의 기존 저장기·라이브러리는 보존하고 Pi 전용 모듈의 문법과 연결을 점검한다.
@@ -128,23 +143,42 @@ def prepare_ocr_files(original, include_package):
     with zipfile.ZipFile(io.BytesIO(original)) as archive:
         if len(set(archive.namelist())) != len(archive.namelist()):
             raise ValueError("DUPLICATE_OCR_ZIP_MEMBER")
-        source = patch_ocr(archive.read("backend/lambda_function.py").decode("utf-8"))
-        replacements = {
-            "backend/lambda_function.py": source.encode("utf-8"),
-            "backend/pi_contract.py": (ROOT / "ocr-lambda/backend/pi_contract.py").read_bytes(),
-        }
-        if include_package:
-            recognition = archive.read("backend/recognition.py").decode("utf-8")
-            replacements["backend/lambda_function.py"] = patch_package_entrypoint(source).encode("utf-8")
-            replacements["backend/recognition.py"] = patch_verified_enrichment(recognition).encode("utf-8")
-            replacements["medikit_package_ocr/__init__.py"] = b""
-            for module in PACKAGE_OCR_MODULES:
-                replacements[f"medikit_package_ocr/{module}.py"] = (
-                    ROOT / "ocr-lambda" / "backend" / f"{module}.py"
-                ).read_bytes()
+        # 별도 운영판을 구형 호환 어댑터로 덮어쓰지 않는다.
+        if {"backend/verified_package.py", "backend/hybrid_matching.py"}.intersection(archive.namelist()):
+            replacements = _verified_vision_files(original, archive)
+            if not include_package:
+                return {}
+        else:
+            source = patch_ocr(archive.read("backend/lambda_function.py").decode("utf-8"))
+            replacements = {
+                "backend/lambda_function.py": source.encode("utf-8"),
+                "backend/pi_contract.py": (ROOT / "ocr-lambda/backend/pi_contract.py").read_bytes(),
+            }
+            if include_package:
+                recognition = archive.read("backend/recognition.py").decode("utf-8")
+                replacements["backend/lambda_function.py"] = patch_package_entrypoint(source).encode("utf-8")
+                replacements["backend/recognition.py"] = patch_verified_enrichment(recognition).encode("utf-8")
+                replacements["medikit_package_ocr/__init__.py"] = b""
+                for module in PACKAGE_OCR_MODULES:
+                    replacements[f"medikit_package_ocr/{module}.py"] = (
+                        ROOT / "ocr-lambda" / "backend" / f"{module}.py"
+                    ).read_bytes()
     for name, content in replacements.items():
         compile(content, name, "exec")
     return replacements
+
+
+# 새 판독기가 연결되는 패키지에서만 이전 공급자 모듈을 제거한다.
+def prepare_ocr_zip(original, include_package):
+    replacements = prepare_ocr_files(original, include_package)
+    if not replacements:
+        return original
+    retired = {
+        f"{package}/bedrock_vision.py"
+        for package in ("backend", "medikit_package_ocr")
+        if f"{package}/gemini_vision.py" in replacements
+    }
+    return replace_files(original, replacements, remove=retired)
 
 
 # 계정과 변경 전 리비전을 확인하고 비밀 설정·IAM·공개 범위를 그대로 유지한다.
@@ -175,13 +209,16 @@ def deploy(apply=False, activity_only=False, ocr_only=False):
         with urllib.request.urlopen(function["Code"]["Location"], timeout=30) as response:
             original = response.read()
         if name == "inha-capstone-02-ocr":
-            replacements = prepare_ocr_files(original, ocr_only)
+            code = prepare_ocr_zip(original, ocr_only)
+            if code == original:
+                continue
         elif name == "smart-medikit-read-api":
             replacements = {
                 p: (ROOT / "backend" / p).read_bytes()
                 for p in ("read_api.py", "product_document.py")
             }
             replacements["medkit_mfds.py"] = (ROOT / "ocr-lambda/backend/mfds.py").read_bytes()
+            code = replace_files(original, replacements)
         else:
             replacements = {
                 p: (ROOT / "backend" / p).read_bytes()
@@ -192,7 +229,7 @@ def deploy(apply=False, activity_only=False, ocr_only=False):
                     "notifications.py",
                 )
             }
-        code = replace_files(original, replacements)
+            code = replace_files(original, replacements)
         prepared.append((name, config, original, code))
         print("PREPARED", name, hashlib.sha256(code).hexdigest(), flush=True)
     if not apply:

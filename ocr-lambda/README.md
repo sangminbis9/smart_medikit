@@ -1,8 +1,8 @@
 # OCR Lambda
 
-## Pi 포장 하이브리드 식별 (2026-12-12, 운영 미배포)
+## Pi 포장 하이브리드 식별 (2026-12-12)
 
-이 절은 아래 이전판 기록보다 우선한다. **기존 Pi 이벤트와 저장 계약은 유지하고, Bedrock은 기본적으로 끈다.** 운영 Lambda 코드·설정·IAM·데이터는 이번 구현으로 변경하지 않았다.
+이 절은 아래 이전판 기록보다 우선한다. **기존 Pi 이벤트와 저장 계약은 유지하고, Gemini 보조 판독은 기본적으로 끈다.** Lambda 코드 배포와 외부 전송 활성화는 별도 단계다.
 
 1. PaddleOCR의 영역별 글자·좌표·방향·점수와 배율별 판독 대안을 메모리에서 비교한다. 가까운 제목 조각과 제형·함량·제조사·포장 수량을 분리한다. `500밀리그람`은 `500mg`과 대조하며 `10정`은 포장 수량으로 처리한다.
 2. 기존 고신뢰 경로로 확정하지 못하면 식약처 색인과 제한된 부분명 조회로 후보를 보완한다. 음절·자모 유사도, 검증된 별칭과 관측 속성으로 상위 5개를 비교한다. 저신뢰 판독은 검색을 돕지만 확정 근거에는 기존 점수 하한 0.9를 적용한다.
@@ -23,32 +23,29 @@ python build_product_index.py --output ../local_data/mfds.sqlite3 --all --max-pa
 
 한 페이지는 최대 100건이며 총 페이지 한도는 기본 50, 최대 2,000이다. 같은 명령으로 다시 만들면 출처·UTC 생성 시각·검색 범위·건수를 기록하고 완성된 파일만 교체한다. 필터 조회는 해당 검색어 범위만 포함한다. 읽기 전용 파일을 별도 배치하고 `OCR_MFDS_INDEX_PATH`를 지정한다. 미설치·손상·만료 시 공식 API 검색으로 복귀한다. `OCR_MFDS_INDEX_MAX_DAYS`는 기본 30일, 허용 범위 1~365일이다. DB와 키는 Git에 넣지 않는다.
 
-### Bedrock 활성화 전 확인
+### Gemini 보조 판독 설정
 
-서울에서 호출할 수 있는 이미지 입력용 Converse 프로파일을 AWS 문서에서 확인했다. **학교 계정의 모델 접근 권한과 실제 호출 성공은 미확인**이다. 서울 밖 처리가 허용되지 않으면 두 프로파일 모두 사용하지 않는다.
+`Pi → S3 → OCR Lambda → PaddleOCR·식약처 대조`를 그대로 사용한다. Lambda에서만 [Gemini 3.1 Flash-Lite](https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite)를 호출한다. Pi 명령, S3 경로, 이벤트 형식, IAM 권한을 바꿀 필요가 없다. 모델 호출은 선택 사항이다. 외부 호출이 실패하면 기존 OCR 확정값을 유지하고 근거가 부족한 건은 확인 대기로 남긴다.
 
-| `OCR_BEDROCK_MODEL_ID` | `OCR_BEDROCK_APPROVED_SCOPE` | 출력 검증 |
-|---|---|---|
-| `apac.amazon.nova-lite-v1:0` | `apac` | [Nova Lite](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-lite.html)는 프롬프트에 스키마를 제공하고 서버에서 검사 |
-| `global.anthropic.claude-haiku-4-5-20251001-v1:0` | `global` | [Claude Haiku 4.5](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-haiku-4-5.html)는 [Converse JSON Schema](https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html)와 서버 검사 병행 |
+1. [Google AI Studio](https://aistudio.google.com/api-keys)에서 **결제가 연결되지 않은 별도 Free 프로젝트**를 확인한다. [공식 요금표](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-flash-lite)와 [결제 등급 안내](https://ai.google.dev/gemini-api/docs/billing)를 다시 확인한다. 같은 모델도 결제 프로젝트에서는 과금될 수 있다. 코드에서 키의 결제 등급을 조회하거나 무료 등급을 지정할 수 없다. 무료 지원·프로젝트·키·결제 상태가 바뀌면 먼저 `OCR_GEMINI_POLICY=off`로 설정하고 다시 검토한다.
+2. [무료 서비스 약관](https://ai.google.dev/gemini-api/terms#unpaid-services)에 따라 입력·출력은 제품 개선과 사람 검토에 사용될 수 있다. 성인 개발팀의 포장 인쇄 문자 판독 시험에만 사용한다. 의학적 조언, 임상 판단, 개인의 복약 정보 처리에 사용하지 않는다. 개인정보·민감정보·기밀정보를 보내지 않는다. 처방전, 약봉투, 얼굴, 필기, 손, 주소, 배경 등이 없는 공개 일반약 포장 사본 또는 합성 자료만 사람이 확인한다. 이전 제공자에 대한 승인이나 원본 파일의 승인을 새 사본에 승계하지 않는다.
+3. **전송할 사본 자체**의 SHA-256을 구한다. 예를 들어 PowerShell에서는 `(Get-FileHash -LiteralPath <검토한_사본_경로> -Algorithm SHA256).Hash.ToLowerInvariant()`를 사용한다. 해시나 사진을 Git에 저장하지 않는다. 새로 찍은 포장은 검토 전까지 외부로 전송하지 않는다.
+4. 로컬 시험은 해당 프로세스에서만, 운영은 OCR Lambda의 **구성 → 환경 변수**에서 기존 설정을 보존하며 다음 변수를 지정한다. 키는 [Gemini API 전용으로 제한](https://ai.google.dev/gemini-api/docs/api-key)하고 서버에만 입력한다. Pi·웹·소스·스크린샷·명령행 인수·채팅에 넣지 않는다.
 
-- `OCR_BEDROCK_REGION=ap-northeast-2`만 허용한다. `OCR_BEDROCK_POLICY`는 기본 `off`, 승인 후 미확정 건만 보조하는 `fallback`을 권장한다. `always`는 검증된 성공 건도 비교하며 개인정보·시간·예산 제한은 유지한다. 모델 장애가 독립적으로 검증된 성공을 무효화하지 않는다.
-- `OCR_BEDROCK_APPROVED_SHA256`에는 비식별·외부 전송을 사전 검토한 일반약 사진의 SHA-256 소문자 16진수만 쉼표로 구분한다. 미승인 사진, 약봉투·개인정보 징후가 있는 입력은 전송하지 않는다. 원본·OCR·인증정보가 남는 SDK 디버그 및 모델 호출 본문 로깅을 금지한다.
-- [공식 요금](https://aws.amazon.com/bedrock/pricing/)에서 확인한 100만 토큰당 USD 단가를 `OCR_BEDROCK_INPUT_USD_PER_MILLION`, `OCR_BEDROCK_OUTPUT_USD_PER_MILLION`에 각각 설정한다. `OCR_BEDROCK_MAX_USD`는 기본 0.03, 최대 0.10이다. 입력 16,384토큰 추정치와 출력 최대 768토큰으로 사전 검사하며 실제 청구액의 절대 상한을 보장하지 않는다.
-- 판독당 모델 요청 최대 1회, SDK 재시도 없음, 연결 2초·읽기 10초 제한이다. Lambda 잔여 시간이 45초 미만이면 건너뛴다. 원본은 최대 10,000,000바이트, 전송 JPEG는 긴 변 1,280픽셀·1,500,000바이트 이하다. `OCR_DIAGNOSTICS=1`이면 상태·호출 수·시간·크기·토큰·추정 비용을 기록한다.
-- 관리자가 서울 리전의 프로파일과 모델 접근, 목적지 정책, SDK의 Converse 지원을 확인한다. 실행 역할에는 승인된 프로파일 ARN과 필요한 기반 모델 ARN에만 `bedrock:InvokeModel`을 허용한다. 기반 모델에는 `bedrock:InferenceProfileArn` 조건을 건다. [APAC](https://docs.aws.amazon.com/bedrock/latest/userguide/geographic-cross-region-inference.html)은 출발·모든 목적지 모델, [Global](https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html)은 출발 리전·글로벌 모델 ARN을 확인한다. 권한·구독 변경은 별도 승인 사항이다.
+| 환경변수 | 의미 |
+|---|---|
+| `GEMINI_API_KEY` | 확인한 프로젝트의 서버용 키. 다른 공용 키로 대체하지 않는다. |
+| `OCR_GEMINI_FREE_TIER_CONFIRMED` | 담당자가 Free 프로젝트를 확인한 뒤에만 정확히 `true`. 결제 차단 기능은 없다. |
+| `OCR_GEMINI_APPROVED_SHA256` | Google 무료 서비스 전송을 검토한 사본별 소문자 SHA-256을 쉼표로 구분한 목록. 비어 있으면 모두 차단한다. |
+| `OCR_GEMINI_POLICY` | 기본 `off`. `fallback`은 기존 판독이 미확정이고 재검증할 후보가 있는 경우만 시도한다. `always`는 승인된 성공 사례도 비교하는 평가용이다. |
 
-#### 승인된 환경에서의 사전 점검
+새 코드에서는 기존 `OCR_BEDROCK_*` 설정을 읽지 않는다. 전송을 중단하려면 `OCR_GEMINI_POLICY=off`로 바꾼다. 기존 코드로 복구한다면 해당 버전의 외부 판독 정책을 먼저 비활성화한다.
 
-관리 담당자가 [추론 프로파일](https://docs.aws.amazon.com/cli/latest/reference/bedrock/get-inference-profile.html), [계정별 모델 접근](https://docs.aws.amazon.com/cli/latest/reference/bedrock/get-foundation-model-availability.html), [호출 본문 로깅](https://docs.aws.amazon.com/cli/latest/reference/bedrock/get-model-invocation-logging-configuration.html)을 읽기 전용으로 확인한다. 예시는 Nova Lite이며 Claude 시험 시 프로파일과 기반 모델을 함께 교체한다.
+#### 전송 내용 및 오류 처리
 
-```sh
-aws bedrock get-inference-profile --region ap-northeast-2 --inference-profile-identifier apac.amazon.nova-lite-v1:0 --query status
-aws bedrock get-foundation-model-availability --region ap-northeast-2 --model-id amazon.nova-lite-v1:0 --query '[authorizationStatus,agreementAvailability.status,entitlementAvailability,regionAvailability]'
-aws bedrock get-model-invocation-logging-configuration --region ap-northeast-2 --query 'loggingConfig.[textDataDeliveryEnabled,imageDataDeliveryEnabled]'
-```
-
-위 조회 권한은 관리용이며 실행 역할에 추가할 필요가 없다. 한 리전의 조회 결과만으로 교차 리전 권한이나 실제 호출 가능 여부를 판단하지 않는다. 로그에 본문이 남거나 허용 범위를 검증하지 못하면 비활성화한다. 로컬에서는 boto3와 botocore 1.44.23의 Converse 입력 형태를 검증했다. 운영 SDK·PaddleX의 버전과 접근 권한은 별도 확인한다.
+- 원본은 최대 10,000,000바이트다. 검토한 사본을 다시 인코딩해 메타데이터를 제거하고 긴 변 1,280픽셀, JPEG 1,500,000바이트로 제한한다. 인쇄된 글자와 좌표·각도 최대 24개, 공식 후보명·업체명 최대 5개를 함께 보낸다. 원본 위치·세션·식별자·제품 코드는 포함하지 않는다. 개인정보 단서 검사는 사람의 검토를 대체하지 않는다.
+- Python 표준 HTTPS로 고정 주소에 판독당 한 번만 요청한다. 연결 2초·읽기 10초 제한, Lambda 잔여 시간 45초 미만이면 건너뛴다. 무료 할당량 초과(429), 인증·접근 오류, 차단, 잘린 응답, 잘못된 JSON에는 재시도나 다른 모델로의 전환이 없다.
+- `OCR_DIAGNOSTICS=1`에서 `gemini_review`는 상태, 호출 수, 시간, 크기와 토큰 수만 기록한다. `SKIPPED`는 호출 전 차단, `RATE_LIMITED`는 429, `ACCESS_DENIED`는 401·403, `SUPPORTED`는 원문 근거가 검증된 보조 가설이다. 최종 품목은 별도로 검증한다. 운영 로그에 요청·응답 본문을 남기지 않는다.
 
 ### 동일 사진 비교와 배포 준비
 
@@ -58,9 +55,11 @@ aws bedrock get-model-invocation-logging-configuration --region ap-northeast-2 -
 python evaluate_packages.py ../local_data/ocr_eval/labels.json --catalog ../local_data/ocr_eval/official.json
 ```
 
-기본은 로컬 목록으로 `baseline`과 `fuzzy`를 비교한다. 실제 API의 전체 품목 범위·페이지 동작은 재현하지 않는다. 별도 승인 후 `--catalog 파일`을 `--live-mfds`로 바꾸면 식약처를 실시간 조회한다. `--vision-policy fallback` 또는 `--vision-policy always`를 추가하면 `vision`과 `hybrid`도 비교하며 과금될 수 있다. 라이브 평가는 최대 10장이다. `--modes`로 대상을 좁힐 수 있다. 모델이 검증 가능한 응답을 반환하지 않으면 Vision 개선량은 `null`이다.
+기본은 로컬 목록으로 `baseline`과 `fuzzy`를 비교한다. 실제 API의 전체 품목 범위·페이지 동작은 재현하지 않는다. 별도 승인 후 `--catalog 파일`을 `--live-mfds`로 바꾸면 식약처를 실시간 조회한다. `--vision-policy fallback` 또는 `--vision-policy always`를 추가하면 `vision`과 `hybrid`도 비교한다. 모델을 사용하는 방식별로 한 번씩 무료 할당량을 소비할 수 있다. 라이브 평가는 최대 10장이다. `--modes hybrid`로 대상을 좁힐 수 있다. `gemini_calls`, `gemini_supported`, `gemini_mean_ms` 및 토큰 합계를 확인한다. 모델이 검증 가능한 응답을 반환하지 않으면 Vision 개선량은 `null`이다.
 
-저장소 루트에서 `python backend/deploy_pipeline_fixes.py --ocr-only`로 AWS의 기존 ZIP을 읽어 패치를 사전 검증한다. 색인·SDK·환경변수·IAM은 이 명령으로 설정되지 않는다. 적용 전에는 관리자와 함께 기존 버전 또는 접근 제한된 백업에서 코드와 설정 모두 복구할 수 있는지 확인한다. 적용 코드는 기존 ZIP을 리비전별로 백업·대조하며 설정 원문은 복사하지 않는다. 코드 적용은 별도 승인 후 진행한다. 이번 검증은 모의 ZIP에서 모듈 로딩·기존 저장기 보존·중복 패치·버전 불일치 차단까지 확인했다. 현재 운영 ZIP과 설정의 차이, 백업 및 복구 상태는 미확인이다.
+저장소 루트에서 `python backend/deploy_pipeline_fixes.py --ocr-only`로 기존 AWS ZIP을 읽어 사전 검증한다. `VerifiedPackageReader`를 사용하는 운영판은 검토한 교체 전 ZIP의 SHA-256이 일치할 때만 보조 판독기와 매처의 import를 교체한다. 이미 교체한 ZIP과 검토하지 않은 버전은 `UNREVIEWED_OCR_VERSION`으로 차단한다. 색인·환경변수·IAM은 설정하지 않는다. 코드 적용은 별도 승인과 복구본 확인 후 진행한다.
+
+2026-12-12 운영판에서는 나머지 17개 파일이 바이트 단위로 일치했고 배포 후 Lambda의 SHA-256을 대조했다. 외부 요청과 저장이 없는 기동 시험은 `processed=0, skipped=1`로 성공했다. 이 검사는 실제 사진 인식이나 Gemini 인증을 검증하지 않는다.
 
 ### 실물 시험 (2026-12-12)
 
@@ -82,7 +81,19 @@ Windows CPU에서 Python 3.12, PaddleOCR 3.4.1, PP-OCRv5 mobile 검출기와 한
 
 타이레놀정 500mg은 [이전 품목](https://nedrug.mfds.go.kr/pbp/CCBBB01/getItemDetail?itemSeq=199303108)과 [별도 허가 품목](https://nedrug.mfds.go.kr/pbp/CCBBB01/getItemDetail?itemSeq=202106092)을 구별할 업체·바코드가 사진 전면에서 확인되지 않아 정답 코드 통계에서 제외했다. 같은 포장을 여러 거리와 각도에서 촬영한 7장은 두 방식 모두 7장에 현행 코드 후보가 포함됐고 7장 모두 확인 대기였다. 같은 사진의 동일한 판독 입력은 메모리에서 공유했으며 이 반복 시험은 위 처리 시간에 포함하지 않았다. 실제 코드 판별에는 측면 바코드나 업체 등 독립된 근거가 더 필요하다.
 
-Bedrock 실호출은 장당 0회, 추정 호출비는 0달러다. 모델별 한국어 정확도·시간·비용과 전체 호출 대비 선택 호출의 개선 폭은 미측정이다. 가상 응답으로 두 모델 요청 형식, 철자 교정, 허위 필드 거부, 권한·시간·가격 제한과 장애 복귀를 검사했다. 디아로펀→디아로펜, 크림·겔 경쟁, 가린 이름, 분리된 수량·함량, 약봉투 등의 예외는 합성 입력으로 시험했다. 다음 검증에는 별도 촬영한 미사용 사진과 실시간 식약처 조회가 필요하다.
+위 표는 외부 모델 호출 없이 측정했다. Gemini의 정확도 개선 수치로 인용하지 않는다. 모의 응답으로 요청 형식, 철자 교정, 허위 필드 거부, 승인·시간·할당량 제한과 장애 복귀를 검사했다. 디아로펀→디아로펜, 크림·겔 경쟁, 가린 이름, 분리된 수량·함량, 약봉투 등의 예외는 합성 입력으로 시험했다. 다음 검증에는 별도 촬영한 미사용 사진과 실시간 식약처 조회가 필요하다.
+
+### Gemini 무료 프로젝트 연결 시험 (2026-12-12)
+
+운영에 반영한 ZIP을 로컬에서 실행했다. 키 인증에 실패한 첫 시도는 합성 입력에서 중단했다. 키를 다시 입력하고 모델 접근을 확인한 뒤, 합성 포장 1장의 제품명이 기대한 값과 일치했고 지정한 OCR 근거 검사를 통과했다. 실물 10장 중 필기가 있는 1장은 제외하고 나머지 9장에서 포장 부분만 잘라 승인했다. 이 중 7장은 같은 제품을 다르게 촬영했다.
+
+| 실물 사본의 처리 경로 | 수량 | 결과 |
+|---|---:|---|
+| 기존 판독에서 단일 품목 확인 | 1 | Gemini 호출 없이 확정 |
+| Gemini 요청 | 4 | HTTP 200을 받았으나 네 응답 모두 구조·근거 검증 단계에서 채택되지 않음 |
+| 기존 판정에서 보조 판독으로 진행하지 않음 | 4 | 검색어 한도 2건, 복수 후보 1건, 품목 미확정 1건 |
+
+실제 PaddleOCR와 13개 품목의 로컬 목록을 사용했다. 같은 사본에서 외부 응답을 차단한 대조군과 비교해 추가 확정은 0건이었다. 원문을 기록하지 않아 응답별 세부 거부 사유는 판별할 수 없다. 이 결과는 실제 Lambda에서 S3 사진을 받아 Google·식약처를 호출하고 운영 DB까지 저장한 시험과 구분한다. 승인한 사본과 다른 새 Pi 사진은 승인 해시가 없어 기존 OCR만 수행한다.
 
 ## 이전 구현과 배포 기록
 

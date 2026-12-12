@@ -15,6 +15,7 @@ VERIFIED_OCR_ZIP_HASH = "ce252246cb071fc17b2eabdd77b8f2633c73f6c37c8f9a70d4d4b18
 GEMINI_OCR_ZIP_HASH = "e762b63963da711a6643809b7d0f29c8854c7f474182b61d97c0ae53c46bd817"
 ESTIMATE_BASE_ZIP_HASH = "f95a6ebf7e42f804b7e396651a22911e1d9049b0c5785c3f40b6c1261ad88572"
 CANDIDATE_BASE_ZIP_HASH = "0a130603e43ebc003a38c002b5e526b976117d31ae8ef000d1fd773dff8dd34d"
+RETURN_BASE_ZIP_HASH = "f52bffae9df10914256b3888c6fea1f150c25de33a6332b0af1364a01f813ead"
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_OCR_MODULES = (
     "diagnostics", "image_ocr", "mfds", "pi_package", "recognition", "package_matching",
@@ -197,6 +198,7 @@ def prepare_estimate_zip(original):
         "backend/lambda_function.py": handler.encode("utf-8"),
         "backend/storage.py": storage.encode("utf-8"),
         "backend/package_estimate.py": (ROOT / "ocr-lambda/backend/package_estimate.py").read_bytes(),
+        "backend/permit_cache.py": (ROOT / "ocr-lambda/backend/permit_cache.py").read_bytes(),
     }
     for name, content in replacements.items():
         compile(content, name, "exec")
@@ -261,6 +263,72 @@ def prepare_candidate_zip(original):
         "backend/verified_package.py": reader.encode("utf-8"),
         "backend/lambda_function.py": handler.encode("utf-8"),
         "backend/package_estimate.py": (ROOT / "ocr-lambda/backend/package_estimate.py").read_bytes(),
+        "backend/permit_cache.py": (ROOT / "ocr-lambda/backend/permit_cache.py").read_bytes(),
+    }
+    for name, content in replacements.items():
+        compile(content, name, "exec")
+    return replace_files(original, replacements)
+
+
+# 기존 운영 판독기를 보존하고 재반입 시 공식 자료 재사용과 수량 판독만 연결한다.
+def prepare_return_zip(original):
+    if hashlib.sha256(original).hexdigest() != RETURN_BASE_ZIP_HASH:
+        raise ValueError("UNREVIEWED_OCR_VERSION")
+    base = ROOT / "ocr-lambda/backend"
+    with zipfile.ZipFile(io.BytesIO(original)) as archive:
+        handler = archive.read("backend/lambda_function.py").decode()
+        reader = archive.read("backend/verified_package.py").decode()
+        storage = archive.read("backend/storage.py").decode()
+        image = archive.read("backend/image_ocr.py").decode()
+    handler = replace_checked(
+        handler,
+        '                result = package_ocr.recognize_package(data, api, min_score, diagnostics, context)',
+        '''                if isinstance(api, MfdsClient):
+                    api.permit_store = store
+                result = package_ocr.recognize_package(data, api, min_score, diagnostics, context)''',
+    )
+    handler = replace_checked(
+        handler,
+        '''                print("ocr_result event_id={} product_code={} identity={} saved={}".format(
+                    event_id, selected["product_code"], selected.get("identity_certainty", "VERIFIED"), saved''',
+        '''                print("ocr_result event_ref={} source={} identity={} saved={}".format(
+                    event_reference(event_id), selected.get("detail_source", "LIVE"),
+                    selected.get("identity_certainty", "VERIFIED"), saved''',
+    )
+    reader = replace_checked(
+        reader, '        if "estimated_product" in medicine:',
+        '''        cached = medicine.get("estimated_product", {}).get("cached_medicine")
+        if "estimated_product" in medicine:''',
+    )
+    reader = replace_checked(
+        reader,
+        '''        enrich_medicines([medicine], api, diagnostics=diagnostics)
+        if isinstance(api, MfdsClient):''',
+        '''        if cached:
+            medicine.update(cached)
+        else:
+            enrich_medicines([medicine], api, diagnostics=diagnostics)
+        if not cached and isinstance(api, MfdsClient):''',
+    )
+    loop = '        for index, medicine in enumerate(result["medicines"]):'
+    storage = replace_checked(storage, loop, loop + '''
+            if medicine.get("detail_source") == "RECENT_MFDS_SNAPSHOT":
+                from .permit_cache import snapshot_check
+
+                writes.append(snapshot_check(self.table_name, medicine))
+                continue''')
+    # 운영판의 별도 재판독 로직은 그대로 두고 두 코드에서 공통으로 사용하는 분기만 가져온다.
+    start = "def choose_reading(old, new):\n"
+    end = '    same = normalize_name(old["text"]) == normalize_name(new["text"])'
+    snippet = (base / "image_ocr.py").read_text(encoding="utf-8").split(start, 1)[1].split(end, 1)[0]
+    image = replace_checked(image, start + end, start + snippet + end)
+    replacements = {
+        "backend/image_ocr.py": image.encode(),
+        "backend/verified_package.py": reader.encode(),
+        "backend/lambda_function.py": handler.encode(),
+        "backend/storage.py": storage.encode(),
+        "backend/package_estimate.py": (base / "package_estimate.py").read_bytes(),
+        "backend/permit_cache.py": (base / "permit_cache.py").read_bytes(),
     }
     for name, content in replacements.items():
         compile(content, name, "exec")
@@ -401,7 +469,10 @@ def deploy(apply=False, activity_only=False, ocr_only=False, candidate=False):
         with urllib.request.urlopen(function["Code"]["Location"], timeout=30) as response:
             original = response.read()
         if name == "inha-capstone-02-ocr":
-            code = prepare_candidate_zip(original) if candidate else prepare_ocr_zip(original, ocr_only)
+            if ocr_only and hashlib.sha256(original).hexdigest() == RETURN_BASE_ZIP_HASH:
+                code = prepare_return_zip(original)
+            else:
+                code = prepare_candidate_zip(original) if candidate else prepare_ocr_zip(original, ocr_only)
             if code == original:
                 continue
         elif candidate:

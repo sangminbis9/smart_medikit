@@ -400,6 +400,12 @@ def reconcile_regions(original, refined):
 
 # 같은 물리 영역의 점수를 부풀리지 않고 확신 높은 판독 충돌을 보존한다.
 def choose_reading(old, new):
+    # 같은 수량의 단위만 잘린 판독은 숫자가 완전히 일치할 때만 보완한다.
+    for full, partial in ((old, new), (new, old)):
+        if min(full["score"], partial["score"]) >= 0.9 and fragment_kind(full["text"]) == "quantity":
+            digits = re.match(r"\d+", normalize_name(full["text"]))
+            if digits and digits.group() == normalize_name(partial["text"]):
+                return full
     same = normalize_name(old["text"]) == normalize_name(new["text"])
     conflict = (
         not same

@@ -7,6 +7,7 @@ from .hybrid_matching import _brand_and_form, _maker, _plausible, _rows
 from .image_ocr import box_overlap
 from .mfds import ApiError
 from .package_evidence import official_package_fields
+from .permit_cache import recent_permit
 from .product_index import get_index, partial_queries, permit_candidate, product_row, score
 from .recognition import (
     FORMS,
@@ -143,6 +144,56 @@ def domestic_permit(row):
     )
 
 
+# 짧은 상표와 다음 줄을 합친 판독이 긴 허가명과 일치하면 상표 단독 일치보다 우선한다.
+def compound_title_points(h, hypotheses, fields, similarity):
+    target = fields["name"]
+    if similarity < 0.88 or h["score"] < 0.9 or abs(len(h["name"]) - len(target)) > 1:
+        return 0
+    for short in hypotheses:
+        brand = short["name"]
+        if (
+            2 <= len(brand) <= 4 and len(target) >= len(brand) + 3
+            and short["score"] >= 0.9 and target.startswith(brand)
+            and h["name"].startswith(brand) and same_title(short, h)
+            and len(h["parts"]) > len(short["parts"])
+        ):
+            return 0.13
+    return 0
+
+
+# 현재 공식 검색에서 같은 품목을 확인했을 때만 일시 장애를 이전 공식 자료로 보완한다.
+def candidate_detail(matcher, row):
+    api = matcher.api
+    try:
+        return api.details(row["ITEM_SEQ"]), None
+    except ApiError as error:
+        if not error.retryable:
+            raise
+        store = getattr(api, "permit_store", None)
+        detail, cached, status = None, None, "NO_CURRENT_MATCH"
+        matches = [
+            item for group in matcher.search_cache.values() if isinstance(group, list)
+            for item in group if isinstance(item, dict)
+            and str(item.get("ITEM_SEQ")) == row["ITEM_SEQ"]
+        ]
+        if store is not None and matches:
+            try:
+                if all(domestic_permit(item) and product_row(item) == row for item in matches):
+                    detail, cached, status = recent_permit(store, row)
+                if detail and (not domestic_permit(detail) or product_row(detail) != row):
+                    detail, cached, status = None, None, "MISMATCH"
+            except ValueError:
+                detail, cached, status = None, None, "INVALID"
+        logging.getLogger(__name__).warning(
+            "permit_fallback event_ref=%s reason=%s cache=%s",
+            getattr(getattr(api, "diagnostics", None), "event_ref", "-"), error.code, status,
+        )
+        if not detail:
+            # 외부 조회 장애를 품목 불일치로 확정하거나 차순위 제품을 선택하지 않는다.
+            raise RecognitionError("matching", error.code, True) from None
+        return detail, cached
+
+
 # 이름 점수가 충분한 후보를 속성으로 재정렬하고 현재 공식 상세에서 품목을 확인한다.
 def estimate_package(review, lines, error, context=None):
     if error.code not in ESTIMATABLE or (error.retryable and error.code != "API_RESULT_LIMIT"):
@@ -192,6 +243,7 @@ def estimate_package(review, lines, error, context=None):
                 )
             ):
                 continue
+            points += compound_title_points(h, hypotheses, fields, similarity)
             ranked.append((similarity + points + 0.05 * float(h["score"]), similarity, code, h))
     checked = set()
     logging.getLogger(__name__).warning("candidate_selection ranked hypotheses=%d products=%d matches=%d", len(hypotheses), len(unique), len(ranked))
@@ -204,7 +256,7 @@ def estimate_package(review, lines, error, context=None):
             continue
         checked.add(code)
         try:
-            detail = review.matcher.api.details(code)
+            detail, cached = candidate_detail(review.matcher, unique[code])
         except ApiError as failure:
             if failure.code == "API_PRODUCT_CODE_MISMATCH" and not failure.retryable:
                 continue
@@ -220,8 +272,12 @@ def estimate_package(review, lines, error, context=None):
         fields = candidate_fields(detail)
         if not fields or attribute_points(h, fields) is None:
             continue
-        logging.getLogger(__name__).warning("candidate_selection selected product_code=%s name_similarity=%.3f reason=%s", code, similarity, error.code)
+        logging.getLogger(__name__).warning(
+            "candidate_selection selected name_similarity=%.3f reason=%s source=%s",
+            similarity, error.code, "SNAPSHOT" if cached else "LIVE",
+        )
         return {
+            **({"cached_medicine": cached} if cached else {}),
             "status": "ESTIMATED",
             "product_code": code,
             "name": current["ITEM_NAME"],

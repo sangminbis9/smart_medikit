@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from backend import package_estimate
+from backend.image_ocr import ImageError, choose_reading
 from backend.package_evidence import package_hypotheses
 from backend.recognition import RecognitionError
 
@@ -94,3 +95,27 @@ def test_manufacturer_breaks_tie(monkeypatch):
         error="AMBIGUOUS_PRODUCT",
     )
     assert result["product_code"] == "200000002"
+
+
+# 같은 수량에서 단위만 누락된 경우와 실질적인 수량·함량 충돌을 구별한다.
+def test_quantity_unit_crop():
+    full = region("10정", [10, 10, 100, 70])
+    partial = region("10", [10, 10, 75, 70])
+    assert choose_reading(full, partial) == choose_reading(partial, full) == full
+    for text in ("1", "20정", "10캡슐", "10mg"):
+        with pytest.raises(ImageError, match="OCR_TEXT_CONFLICT"):
+            choose_reading(full, region(text, partial["box"]))
+
+
+# 두 글자 상표만 맞는 연질캡슐보다 다음 줄까지 맞는 정제를 선택한다.
+def test_compound_title_beats_short_brand(monkeypatch):
+    rows = [
+        product("200000001", "탁센연질캡슐(나프록센)"),
+        product("200000002", "탁센아세트아미노펜정500밀리그램(아세트아미노펜)"),
+        product("200000003", "타이레놀정500밀리그램(아세트아미노펜)"),
+    ]
+    lines = [region("탁센", [20, 10, 200, 60]), region("아세트아미노팬", [0, 61, 280, 101])]
+    assert estimate(monkeypatch, lines, rows)["product_code"] == "200000002"
+    assert estimate(monkeypatch, lines[:1], rows)["product_code"] == "200000001"
+    other = [region("타이레놀정500밀리그램", [0, 0, 330, 90])]
+    assert estimate(monkeypatch, other, rows)["product_code"] == "200000003"

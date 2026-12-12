@@ -217,8 +217,13 @@ def test_inventory_state_out_and_redelivery():
 
 
 # 반출 중인 포장은 기존 수량과 만료일을 보존하고 같은 포장으로 되돌린다.
-def test_inventory_state_return_preserves_stock():
-    store, record, medicine, _ = inventory_state_fixture()
+@pytest.mark.parametrize("cached", [False, True])
+def test_inventory_state_return_preserves_stock(cached):
+    store, record, medicine, raw = inventory_state_fixture()
+    if cached:
+        raw["medicines"] = [
+            dict(medicine, identity_certainty="CANDIDATE", detail_source="RECENT_MFDS_SNAPSHOT")
+        ]
     record["MOVEMENT_REQUESTED"]["movement"] = {"candidate": None, "reason": "NO_SINGLE_CHANGE"}
     package = {
         "pk": "PACKAGE#p1", "sk": "META", "package_id": "p1", "name": medicine["name"],
@@ -232,6 +237,8 @@ def test_inventory_state_return_preserves_stock():
     updated = writes[0]["Put"]["Item"]
     assert updated["state"] == "STORED" and updated["package_id"] == "p1"
     assert updated["inventory"] == package["inventory"] and updated["expiry"] == package["expiry"]
+    if cached:
+        assert updated["identity_certainty"] == "CANDIDATE"
     assert "active_out_event_id" not in updated and len(writes) == 2
     assert "state" in writes[0]["Put"]["ExpressionAttributeNames"].values()
 

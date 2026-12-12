@@ -185,9 +185,9 @@ class CandidateTracker:
                     (a[0] + a[2] - b[0] - b[2]) / 2, (a[1] + a[3] - b[1] - b[3]) / 2
                 )
                 nearby = (
-                    distance <= 0.2 * math.hypot(aw, ah)
-                    and 0.7 <= bw / aw <= 1.4
-                    and 0.7 <= bh / ah <= 1.4
+                    distance <= 0.35 * math.hypot(aw, ah)
+                    and 0.55 <= bw / aw <= 1.8
+                    and 0.55 <= bh / ah <= 1.8
                 )
                 LOGGER.debug("후보 추적: IoU %.3f · 중심 이동 %.3f", overlap, distance)
         continues = (

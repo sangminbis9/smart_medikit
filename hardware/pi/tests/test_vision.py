@@ -107,6 +107,14 @@ class VisionTests(unittest.TestCase):
         tracker.update(first, 0, True)
         self.assertTrue(tracker.update(shifted, 0.4, True))
 
+    # 손떨림으로 박스가 이동하고 크기가 바뀌어도 인접한 후보는 이어서 추적한다.
+    def test_handheld_box_shift_and_resize_preserves_tracking(self):
+        tracker = CandidateTracker(stable_seconds=0.4, min_iou=0.8, max_gap_seconds=1)
+        first = Detection((0.2, 0.2, 0.4, 0.4), 0.5, "medicine box")
+        shifted = Detection((0.25, 0.2, 0.53, 0.4), 0.4, "medicine box")
+        tracker.update(first, 0, True)
+        self.assertTrue(tracker.update(shifted, 0.4, True))
+
 
 if __name__ == "__main__":
     unittest.main()

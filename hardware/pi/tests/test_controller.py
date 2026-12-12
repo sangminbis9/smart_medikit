@@ -496,6 +496,26 @@ def test_inference_error_cannot_refresh_background(rig):
     assert np.array_equal(controller.background, rig[4][:, :, 0])
 
 
+# 포장을 잠깐 놓친 빈 결과로 포장 자체를 새 배경에 흡수하지 않는다.
+def test_brief_detection_gap_does_not_absorb_package(rig):
+    warmup(rig)
+    controller, _, board, _, background, package = rig
+    detector = controller.detector
+    detector.submit = Mock()
+    detector.result = DetectionResult(1.2, (detector.box,), package)
+    feed(rig, 1.2, package)
+    detector.result = DetectionResult(1.4, (), package)
+    feed(rig, 1.4, package)
+    assert board.color is None
+    controller.stable_since = 0.0
+    detector.result = DetectionResult(2.0, (), package)
+    feed(rig, 2.0, package)
+    assert np.array_equal(controller.background, background[:, :, 0])
+    detector.result = DetectionResult(2.1, (detector.box,), package)
+    feed(rig, 2.1, package)
+    assert board.color == "yellow"
+
+
 # 배경에서 검출된 예전 후보 박스에 새 물체가 겹쳐도 노란불을 잘못 켜지 않는다.
 def test_yellow_waits_for_detection_from_changed_frame(rig):
     warmup(rig)

@@ -229,6 +229,11 @@ class CaptureController:
                 not result.detections
                 and result.source_frame is not None
                 and self.package_light_at is None
+                # 잠깐 놓친 포장을 배경으로 등록하면 이후 계속 검출에서 제외된다.
+                and (
+                    self.last_candidate_at is None
+                    or now - self.last_candidate_at > self.config["detector"]["max_age_seconds"]
+                )
                 and self.stable_since is not None
                 and result.captured_at > self.background_at
                 and result.captured_at - self.stable_since >= self.rules["warmup_seconds"]

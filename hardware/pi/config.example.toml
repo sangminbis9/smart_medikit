@@ -31,7 +31,8 @@ source_model = "yoloe-26n-seg.pt"
 # 새 모델은 PC 실험에서 사용한 8개 후보 범주로 준비한다.
 prompts = ["medicine box", "prescription medicine bag", "medicine sachet", "pill blister pack", "medicine bottle", "ointment tube", "medical patch package", "paper document"]
 image_size = 320
-confidence = 0.25
+# 낮은 신뢰도는 더 민감하지만 오탐도 늘 수 있다.
+confidence = 0.15
 threads = 2
 interval_seconds = 0.4
 max_age_seconds = 1.2

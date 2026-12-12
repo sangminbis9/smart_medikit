@@ -62,6 +62,9 @@ def transition(package, recognition, movement, now=None):
                               "name": recognition["name"], "first_registration_pending": True, "first_stored_at": occurred,
                               "inventory": {"stock_enabled": recognition.get("form") in ("TABLET", "CAPSULE"),
                                             "initial_qty": None, "estimated_qty": None}})
+    # 후보 자동 선택과 검증된 식별은 포장 단위로 구분한다.
+    if recognition.get("identity_certainty") == "CANDIDATE":
+        updated["identity_certainty"] = "CANDIDATE"
     # 새 포장의 대조 결과를 저장하고, 재반입에서는 비어 있던 규격만 보완한다.
     if (direction == "IN" and "mfds_pack_quantity" in recognition
             and (package is None or (package.get("mfds_pack_quantity") is None

@@ -68,6 +68,12 @@ export default function InitialPackage({ kit }: { kit: Medkit }) {
       className="product-info-dialog"
       onClose={close}
     >
+      {item.identity_certainty === 'CANDIDATE' && (
+        <p role="status" className="mb-4">
+          자동으로 선택된 제품이에요. 사용 전 실제 포장과 제품 정보를
+          확인해주세요.
+        </p>
+      )}
       {(item.first_registration_pending ||
         (item.inventory?.stock_enabled &&
           item.inventory.estimated_qty == null)) && (

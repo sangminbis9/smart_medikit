@@ -14,6 +14,7 @@ OCR_RECOGNITION_HASH = "bf9e33c045da0afd3e08fbfaeadc66cc2ce8c445a004e7090becfe89
 VERIFIED_OCR_ZIP_HASH = "ce252246cb071fc17b2eabdd77b8f2633c73f6c37c8f9a70d4d4b18fb5298e4a"
 GEMINI_OCR_ZIP_HASH = "e762b63963da711a6643809b7d0f29c8854c7f474182b61d97c0ae53c46bd817"
 ESTIMATE_BASE_ZIP_HASH = "f95a6ebf7e42f804b7e396651a22911e1d9049b0c5785c3f40b6c1261ad88572"
+CANDIDATE_BASE_ZIP_HASH = "0a130603e43ebc003a38c002b5e526b976117d31ae8ef000d1fd773dff8dd34d"
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_OCR_MODULES = (
     "diagnostics", "image_ocr", "mfds", "pi_package", "recognition", "package_matching",
@@ -202,6 +203,70 @@ def prepare_estimate_zip(original):
     return replace_files(original, replacements)
 
 
+# 운영 후보 판독 결과를 별도 식별 상태와 함께 기존 저장 경로로 연결한다.
+def prepare_candidate_zip(original):
+    if hashlib.sha256(original).hexdigest() != CANDIDATE_BASE_ZIP_HASH:
+        raise ValueError("UNREVIEWED_OCR_VERSION")
+    with zipfile.ZipFile(io.BytesIO(original)) as archive:
+        if len(set(archive.namelist())) != len(archive.namelist()):
+            raise ValueError("DUPLICATE_OCR_ZIP_MEMBER")
+        reader = archive.read("backend/verified_package.py").decode("utf-8")
+        handler = archive.read("backend/lambda_function.py").decode("utf-8")
+    reader = replace_checked(
+        reader,
+        '        if "estimated_product" in medicine:\n            return {"processing_status": "REVIEW_REQUIRED", **medicine}\n        evidence = medicine.pop("evidence")\n        catalog_product = medicine.pop("catalog_product")',
+        '''        if "estimated_product" in medicine:
+            # 자동 선택은 검증된 품목 식별과 구분해 이벤트에 보존한다.
+            candidate = medicine["estimated_product"]
+            form = candidate.get("dosage_form") or ""
+            evidence = {"box": candidate["evidence_box"], "name_score": candidate["name_similarity"]}
+            catalog_product = None
+            medicine = {
+                "medicine_id": "MFDS#" + candidate["product_code"],
+                "product_code": candidate["product_code"], "name": candidate["name"],
+                "form": "CAPSULE" if "캡슐" in form else "TABLET" if form.endswith("정") else "OTHER",
+                "dosage_form": form, "strength": candidate.get("strength"),
+                "manufacturer": candidate.get("manufacturer"), "ingredients": [],
+                "ingredients_status": "NOT_FETCHED", "ingredients_error_code": None,
+                "identity_certainty": "CANDIDATE",
+            }
+        else:
+            evidence = medicine.pop("evidence")
+            catalog_product = medicine.pop("catalog_product")''',
+    )
+    marker = '''            if result.get("estimated_product"):
+                stage = "storage"
+                saved = store.fail(
+                    event_id, source, "matching", "ESTIMATED_PRODUCT", False,
+                    datetime.now(timezone.utc).isoformat(), estimate=result["estimated_product"],
+                )
+                if saved:
+                    log_failure(event_id, "matching", "ESTIMATED_PRODUCT")
+                processed += int(saved)
+                skipped += int(not saved)
+                continue
+'''
+    handler = replace_checked(handler, marker, "")
+    handler = replace_checked(
+        handler,
+        '            saved = store.finish(event_id, source, result, datetime.now(timezone.utc).isoformat())',
+        '''            saved = store.finish(event_id, source, result, datetime.now(timezone.utc).isoformat())
+            # 개인정보나 OCR 원문 대신 이벤트·품목·선택 방식만 남긴다.
+            for selected in result["medicines"]:
+                print("ocr_result event_id={} product_code={} identity={} saved={}".format(
+                    event_id, selected["product_code"], selected.get("identity_certainty", "VERIFIED"), saved
+                ), flush=True)''',
+    )
+    replacements = {
+        "backend/verified_package.py": reader.encode("utf-8"),
+        "backend/lambda_function.py": handler.encode("utf-8"),
+        "backend/package_estimate.py": (ROOT / "ocr-lambda/backend/package_estimate.py").read_bytes(),
+    }
+    for name, content in replacements.items():
+        compile(content, name, "exec")
+    return replace_files(original, replacements)
+
+
 # 검토한 운영판에서 첫 전체 프레임과 마지막 보류 처리 위치만 보완한다.
 def _patch_verified_package(source):
     prediction = b"            fresh = self._predict(image, box, package=True, scale_factor=scale, refined=index == 3)"
@@ -307,7 +372,7 @@ def prepare_ocr_zip(original, include_package):
 
 
 # 계정과 변경 전 리비전을 확인하고 비밀 설정·IAM·공개 범위를 그대로 유지한다.
-def deploy(apply=False, activity_only=False, ocr_only=False):
+def deploy(apply=False, activity_only=False, ocr_only=False, candidate=False):
     import boto3
 
     session = boto3.Session(region_name=REGION)
@@ -319,7 +384,9 @@ def deploy(apply=False, activity_only=False, ocr_only=False):
         "smart-medikit-activity-api",
         "smart-medikit-notifications",
     ]
-    if ocr_only:
+    if candidate:
+        names = ["smart-medikit-capture-events", "smart-medikit-read-api", "inha-capstone-02-ocr"]
+    elif ocr_only:
         names = ["inha-capstone-02-ocr"]
     elif not activity_only:
         names = ["inha-capstone-02-ocr", *names, "smart-medikit-read-api"]
@@ -334,9 +401,13 @@ def deploy(apply=False, activity_only=False, ocr_only=False):
         with urllib.request.urlopen(function["Code"]["Location"], timeout=30) as response:
             original = response.read()
         if name == "inha-capstone-02-ocr":
-            code = prepare_ocr_zip(original, ocr_only)
+            code = prepare_candidate_zip(original) if candidate else prepare_ocr_zip(original, ocr_only)
             if code == original:
                 continue
+        elif candidate:
+            # 운영 함수의 다른 모듈은 그대로 두고 이번 변경 파일만 교체한다.
+            member = "inventory_events.py" if name == "smart-medikit-capture-events" else "read_api.py"
+            code = replace_files(original, {member: (ROOT / "backend" / member).read_bytes()})
         elif name == "smart-medikit-read-api":
             replacements = {
                 p: (ROOT / "backend" / p).read_bytes()
@@ -385,8 +456,9 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--activity-only", action="store_true", help="촬영·복약·알림 함수만 준비한다.")
     group.add_argument("--ocr-only", action="store_true", help="운영 OCR에 Pi 포장 판독 개선만 준비한다.")
+    group.add_argument("--candidate", action="store_true", help="후보 자동 선택 및 식별 상태 전달을 준비한다.")
     args = parser.parse_args()
-    deploy(args.apply, args.activity_only, args.ocr_only)
+    deploy(args.apply, args.activity_only, args.ocr_only, args.candidate)
 
 
 if __name__ == "__main__":

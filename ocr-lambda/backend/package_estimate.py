@@ -1,5 +1,6 @@
 """엄격 대조가 보류된 단일 포장에서 확인할 공식 품목 한 건을 찾는다."""
 
+import logging
 import re
 
 from .hybrid_matching import _brand_and_form, _maker, _plausible, _rows
@@ -145,15 +146,19 @@ def domestic_permit(row):
 # 이름 점수가 충분한 후보를 속성으로 재정렬하고 현재 공식 상세에서 품목을 확인한다.
 def estimate_package(review, lines, error, context=None):
     if error.code not in ESTIMATABLE or (error.retryable and error.code != "API_RESULT_LIMIT"):
+        logging.getLogger(__name__).warning("candidate_selection skipped reason=%s retryable=%s", error.code, error.retryable)
         return None
     if context and context.get_remaining_time_in_millis() <= 33000:
+        logging.getLogger(__name__).warning("candidate_selection skipped reason=INSUFFICIENT_TIME")
         return None
     hypotheses = [h for h in review.hypotheses(lines) if _plausible(h) and len(h["name"]) >= 2]
     if not hypotheses or len(hypotheses) > 128 or any(h["conflicts"] for h in hypotheses):
+        logging.getLogger(__name__).warning("candidate_selection skipped reason=INVALID_HYPOTHESES count=%d", len(hypotheses))
         return None
     try:
         rows = candidate_rows(review, hypotheses)
     except RecognitionError:
+        logging.getLogger(__name__).warning("candidate_selection failed reason=SEARCH_ERROR")
         return None
     unique, conflicting = {}, set()
     for row in rows:
@@ -189,7 +194,8 @@ def estimate_package(review, lines, error, context=None):
                 continue
             ranked.append((similarity + points + 0.05 * float(h["score"]), similarity, code, h))
     checked = set()
-    for _, _, code, h in sorted(ranked, key=ranking_key):
+    logging.getLogger(__name__).warning("candidate_selection ranked hypotheses=%d products=%d matches=%d", len(hypotheses), len(unique), len(ranked))
+    for _, similarity, code, h in sorted(ranked, key=ranking_key):
         if code in checked:
             continue
         if len(checked) >= 5 or (context and context.get_remaining_time_in_millis() <= 33000):
@@ -214,6 +220,7 @@ def estimate_package(review, lines, error, context=None):
         fields = candidate_fields(detail)
         if not fields or attribute_points(h, fields) is None:
             continue
+        logging.getLogger(__name__).warning("candidate_selection selected product_code=%s name_similarity=%.3f reason=%s", code, similarity, error.code)
         return {
             "status": "ESTIMATED",
             "product_code": code,
@@ -221,7 +228,10 @@ def estimate_package(review, lines, error, context=None):
             "manufacturer": current["ENTP_NAME"] or None,
             "dosage_form": fields["form"],
             "strength": next(iter(fields["strengths"])) if len(fields["strengths"]) == 1 else None,
+            "name_similarity": str(round(similarity, 4)),
+            "evidence_box": list(h["parts"][0]["box"]),
         }
+    logging.getLogger(__name__).warning("candidate_selection failed reason=NO_ACCEPTABLE_PRODUCT checked=%d", len(checked))
     return None
 
 

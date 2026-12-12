@@ -47,6 +47,8 @@ def test_typo_and_strength(monkeypatch):
         ],
     )
     assert (result["status"], result["product_code"]) == ("ESTIMATED", "200000003")
+    assert 0 < float(result["name_similarity"]) <= 1
+    assert result["evidence_box"] == [10, 10, 320, 70]
 
 
 # 앞 줄만 정확히 읽힌 기본형보다 다음 줄의 변형 표지까지 일치하는 품목을 우선한다.

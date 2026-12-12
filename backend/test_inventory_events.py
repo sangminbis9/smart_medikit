@@ -23,6 +23,15 @@ def test_initial_and_duplicate():
     assert transition(package, recognition, movement) is None
 
 
+# 자동 선택한 후보의 식별 상태는 보관 포장에 유지한다.
+def test_candidate_identity_is_preserved():
+    recognition, movement = inputs()
+    recognition['identity_certainty'] = 'CANDIDATE'
+    package, _, _ = transition(None, recognition, movement)
+    assert package['identity_certainty'] == 'CANDIDATE'
+    assert package['state'] == 'STORED'
+
+
 # 반출은 미확인 복용 이력만 만들고 수량은 확인 전 차감하지 않는다.
 def test_out_and_return_cancel_disposal():
     package = transition(None, *inputs())[0]

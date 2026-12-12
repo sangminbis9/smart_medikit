@@ -1,5 +1,6 @@
 import { confirmedSchedule, guideCell } from './photoDirections';
 import {
+  nameBoundary,
   capsuleCandidate,
   numericRowStarts,
   doseTable,
@@ -165,6 +166,22 @@ export async function readPrescriptionPhoto(
       }
     }
     const table = doseTable(lines);
+    if (table) {
+      table.column.left = nameBoundary(lines, table);
+      // 단어 상자가 두 행에 걸치면 중심 위치를 기준으로 원래 줄의 높이를 복원한다.
+      const { height, top, right } = table.column;
+      lines = lines.map((c) => {
+        if (c.x0 >= right || c.y0 < top || c.y1 - c.y0 < height * 1.35)
+          return c;
+        const y0 = (c.y0 + c.y1 - height) / 2;
+        return {
+          ...c,
+          originalY: [c.y0, c.y1] as [number, number],
+          y0,
+          y1: y0 + height,
+        };
+      });
+    }
     const column = table?.column ?? photoNameColumn(lines);
     if (!column) return [];
     const { left, top, height: h } = column;
@@ -381,7 +398,7 @@ export async function readPrescriptionPhoto(
     if (table && pixels) {
       const boxes = printedRows(
         pixels,
-        left + h * 1.4,
+        left,
         column.right,
         top,
         top + h * 45,
@@ -404,7 +421,7 @@ export async function readPrescriptionPhoto(
         if (!near) {
           const cropped = printedRows(
             pixels,
-            left + h * 1.4,
+            left,
             column.right,
             y - h * 0.06,
             y + h * 1.05,

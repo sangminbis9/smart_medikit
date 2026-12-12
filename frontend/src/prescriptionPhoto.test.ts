@@ -2,6 +2,7 @@ import { printedRows, missingGuide } from './photoGrid';
 import { confirmedSchedule, guideCell } from './photoDirections';
 import {
   capsuleCandidate,
+  nameBoundary,
   numericRowStarts,
   doseTable,
   tableValues,
@@ -438,4 +439,32 @@ describe('숫자 열에서 약품 행 복구', function missingName() {
       ]),
     ).toBe('1번째 약 이름 확인 필요 · 하루 3회 · 3일분');
   });
+});
+
+// 긴 공백이 있는 약국 표에서 제목 높이가 달라져도 본문의 첫 글자를 지킨다.
+describe('약품명 왼쪽 경계', function leftEdge() {
+  it.each([
+    [1078, 57, 411],
+    [939, 48, 317],
+  ])(
+    '투약량 열 %i에서 왼쪽에 떨어진 이름을 보존한다',
+    function wide(x, h, start) {
+      const cells: PhotoLine[] = [
+        { ...line('투약량 횟수 일수', x, 600), x1: x + 480, y1: 600 + h },
+      ];
+      for (const y of [700, 770, 840]) {
+        cells.push(
+          { ...line('가상표본정', start, y), x1: start + 200, y1: y + 60 },
+          line('1', x + 100, y),
+          line('3', x + 250, y),
+          line('3', x + 390, y),
+        );
+      }
+      const table = doseTable(cells)!;
+      expect(table.column.left).toBeGreaterThan(start);
+      table.column.left = nameBoundary(cells, table);
+      expect(table.column.left).toBeLessThan(start);
+      expect(photoRows(cells, table.column)).toHaveLength(3);
+    },
+  );
 });

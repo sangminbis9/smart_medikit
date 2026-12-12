@@ -140,3 +140,49 @@ export function capsuleCandidate(line: PhotoLine) {
     if (!match[1].startsWith(prefix)) return;
   }
 }
+
+// 제목 너비와 무관하게 숫자 행과 나란히 반복되는 본문 시작점을 찾는다.
+export function nameBoundary(
+  lines: PhotoLine[],
+  table: NonNullable<ReturnType<typeof doseTable>>,
+) {
+  const {
+    column: { top, height: h, right, left },
+    edges,
+  } = table;
+  const starts = numericRowStarts(lines, edges, top, h);
+  const names = lines.filter(
+    (c) =>
+      c.y0 >= top &&
+      c.x1 <= right + h * 0.25 &&
+      c.x1 - c.x0 >= h * 1.35 &&
+      /[가-힣]/.test(c.text) &&
+      starts.some((y) => Math.abs(y - (c.y0 + c.y1 - h) / 2) < h * 0.65),
+  );
+  const groups = names.map((c) =>
+    names.filter((n) => Math.abs(n.x0 - c.x0) < h * 0.8),
+  );
+  const best = groups.sort((a, b) => b.length - a.length)[0];
+  if (
+    best &&
+    Math.max(...best.map((c) => c.y0)) - Math.min(...best.map((c) => c.y0)) >
+      h * 0.6
+  )
+    return Math.max(
+      0,
+      Math.floor(Math.min(...best.map((c) => c.x0)) - h * 0.24),
+    );
+  const header = lines.find(
+    (c) =>
+      Math.abs(c.y1 - top) < h &&
+      /^(?:의)?약품명$/.test(c.text.replace(/\s/g, '')),
+  );
+  return Math.max(
+    0,
+    Math.min(
+      left,
+      header ? header.x0 - 6 * h : left,
+      ...names.map((c) => c.x0 - h * 0.25),
+    ),
+  );
+}

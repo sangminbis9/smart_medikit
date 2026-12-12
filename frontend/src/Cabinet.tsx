@@ -310,39 +310,66 @@ export default function Cabinet({
         redrawLabels = true;
       }
       orbit.addEventListener('change', cameraChanged);
-      // 아래층 번호도 직접 누를 수 있도록 겹치는 번호를 가까운 빈 줄로 옮긴다.
+      // 위층 번호를 먼저 붙이고 아래층 번호는 포장 윗면의 빈 곳부터 탐색한다.
       function projectLabels() {
         const w = container!.clientWidth;
         const h = container!.clientHeight;
         const occupied: number[][] = [];
-        for (const [index, mesh] of [...boxes.values()].entries()) {
-          const v = mesh.position.clone();
-          v.y += mesh.geometry.parameters.height / 2;
-          v.project(camera);
+        const ordered = [...boxes.values()];
+        for (let index = ordered.length - 1; index >= 0; index--) {
+          const mesh = ordered[index];
+          const { width, height, depth } = mesh.geometry.parameters;
           const label = labels[index];
           if (!label) continue;
-          const x = THREE.MathUtils.clamp(((1 + v.x) * w) / 2, 15, w - 15);
-          const y = THREE.MathUtils.clamp(((1 - v.y) * h) / 2, 15, h - 15);
-          let row = y;
-          for (let i = 0; i <= occupied.length * 2; i++) {
-            const next = y + Math.ceil(i / 2) * (i % 2 ? 30 : -30);
-            if (next < 14 || next > h - 14) continue;
-            // 이미 표시된 이웃 번호와의 간격을 확인한다.
-            if (
-              !occupied.some(function overlaps([a, b]) {
-                return Math.abs(x - a) < 30 && Math.abs(next - b) < 29;
-              })
-            ) {
-              row = next;
-              break;
+          // 회전·확대된 포장의 실제 윗면을 화면 좌표로 변환한다.
+          function project(dx: number, dz: number) {
+            const v = mesh.position.clone();
+            v.x += dx * width;
+            v.y += height / 2;
+            v.z += dz * depth;
+            v.project(camera);
+            return [((1 + v.x) * w) / 2, ((1 - v.y) * h) / 2];
+          }
+          const [cx, cy] = project(0, 0);
+          let x = THREE.MathUtils.clamp(cx, 14, w - 14);
+          let y = THREE.MathUtils.clamp(cy, 14, h - 14);
+          let best = Infinity;
+          // 원형 번호 간 거리를 유지하면서 중앙에 가장 가까운 곳을 고른다.
+          function consider(a: number, b: number) {
+            if (a < 14 || b < 14 || a > w - 14 || b > h - 14) return;
+            const distance = Math.hypot(a - cx, b - cy);
+            if (distance >= best) return;
+            for (const [u, v] of occupied) {
+              if (Math.hypot(u - a, v - b) < 29) return;
+            }
+            x = a;
+            y = b;
+            best = distance;
+          }
+          consider(x, y);
+          if (best === Infinity) {
+            for (const dx of [0, -0.24, 0.24, -0.42, 0.42]) {
+              for (const dz of [0, 0.24, -0.24, 0.42, -0.42]) {
+                const [a, b] = project(dx, dz);
+                consider(a, b);
+              }
             }
           }
-          occupied.push([x, row]);
+          // 화면을 멀리 축소해 윗면에 자리가 없을 때만 번호를 밖으로 옮긴다.
+          for (let r = 8; best === Infinity && r < Math.max(w, h); r += 6) {
+            const a = x,
+              b = y;
+            for (let i = 0; i < 12; i++) {
+              const angle = (i * Math.PI) / 6;
+              consider(a + Math.cos(angle) * r, b + Math.sin(angle) * r);
+            }
+          }
+          occupied.push([x, y]);
           label.style.transform =
             'translate(' +
             Math.round(x - 13) +
             'px,' +
-            Math.round(row - 13) +
+            Math.round(y - 13) +
             'px)';
         }
         redrawLabels = false;

@@ -60,8 +60,16 @@ def test_fallback_without_refresh(caplog):
     assert "cache=HIT" in caplog.text and ROW["ITEM_SEQ"] not in caplog.text
     medicine = dict(fields, product_code=ROW["ITEM_SEQ"], identity_certainty="CANDIDATE")
     check = snapshot_check("test", medicine)
-    assert set(check) == {"ConditionCheck"}
-    values = check["ConditionCheck"]["ExpressionAttributeValues"]
+    assert set(check) == {"Update"}
+    update = check["Update"]
+    assert update["UpdateExpression"] == "SET product_code = :code"
+    assert update["ConditionExpression"] == (
+        "product_code = :code AND official_data_ref = :ref AND product_info_last_success_at = :time "
+        "AND enrichment_status = :ok"
+    )
+    values = update["ExpressionAttributeValues"]
+    assert values[":code"]["S"] == ROW["ITEM_SEQ"]
+    assert values[":ref"] == TypeSerializer().serialize(meta["official_data_ref"])
     assert values[":time"]["S"] == meta["product_info_last_success_at"]
     with pytest.raises(ValueError):
         snapshot_check("test", dict(medicine, identity_certainty="VERIFIED"))

@@ -404,6 +404,46 @@ def test_package_search_module_is_in_deployment_bundle():
     assert 'package_matching' in PACKAGE_OCR_MODULES
 
 
+# 검토한 운영 ZIP만 수정하고 저장 예외의 민감한 응답을 노출하지 않는다.
+def test_snapshot_zip_preserves_reader_and_logs_only_error_code(monkeypatch, capsys, tmp_path):
+    handler = '''# 합성 저장 실패를 재현한다.
+def handle(stage, exc, event_id):
+    for event in [event_id]:
+        try:
+            raise exc
+        except Exception as exc:
+            if isinstance(exc, ValueError):
+                raise
+            else:
+                code, retryable = stage.upper() + "_SYSTEM_ERROR", True
+    return code, retryable
+'''
+    payload = io.BytesIO()
+    with zipfile.ZipFile(payload, "w") as archive:
+        archive.writestr("backend/lambda_function.py", handler)
+        archive.writestr("backend/permit_cache.py", b"old")
+        archive.writestr("backend/verified_package.py", b"reader")
+    original = payload.getvalue()
+    with pytest.raises(ValueError, match="UNREVIEWED_OCR_VERSION"):
+        deploy.prepare_snapshot_zip(original)
+    monkeypatch.setattr(deploy, "SNAPSHOT_BASE_ZIP_HASH", hashlib.sha256(original).hexdigest())
+    patched = deploy.prepare_snapshot_zip(original)
+    with zipfile.ZipFile(io.BytesIO(patched)) as archive:
+        assert archive.read("backend/verified_package.py") == b"reader"
+        assert b"UpdateExpression" in archive.read("backend/permit_cache.py")
+        (tmp_path / "snapshot_handler.py").write_bytes(archive.read("backend/lambda_function.py"))
+    monkeypatch.syspath_prepend(str(tmp_path))
+    exc = RuntimeError("private")
+    exc.response = {"Error": {"Code": "AccessDeniedException", "Message": "private"}}
+    with patch.dict(sys.modules):
+        module = importlib.import_module("snapshot_handler")
+        module.event_reference = Mock(return_value="masked")
+        assert module.handle("storage", exc, "private") == ("STORAGE_SYSTEM_ERROR", True)
+    assert capsys.readouterr().out.strip() == (
+        "ocr_storage event_ref=masked type=RuntimeError reason=AccessDeniedException"
+    )
+
+
 # 실제 배포 소스 없이 기존 치환 대상의 들여쓰기와 함수 호출 형태만 재현한다.
 @pytest.fixture
 def reviewed_ocr_zip(monkeypatch):

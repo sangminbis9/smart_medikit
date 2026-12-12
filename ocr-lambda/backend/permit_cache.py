@@ -88,14 +88,17 @@ def snapshot_check(table, medicine):
 
     if medicine.get("identity_certainty") != "CANDIDATE":
         raise ValueError("CACHED_IDENTITY_MUST_BE_CANDIDATE")
-    return {"ConditionCheck": {
+    # 기존 품목 저장과 같은 조건부 Update로 버전을 검사한다. 일치한 코드만 그대로 유지한다.
+    return {"Update": {
         "TableName": table,
         "Key": {"pk": {"S": "MEDICINE#" + medicine["product_code"]}, "sk": {"S": "META"}},
+        "UpdateExpression": "SET product_code = :code",
         "ConditionExpression": (
-            "official_data_ref = :ref AND product_info_last_success_at = :time "
+            "product_code = :code AND official_data_ref = :ref AND product_info_last_success_at = :time "
             "AND enrichment_status = :ok"
         ),
         "ExpressionAttributeValues": {
+            ":code": {"S": medicine["product_code"]},
             ":ref": TypeSerializer().serialize(medicine["official_data_ref"]),
             ":time": {"S": medicine["product_info_last_success_at"]},
             ":ok": {"S": "SUCCEEDED"},

@@ -16,6 +16,7 @@ GEMINI_OCR_ZIP_HASH = "e762b63963da711a6643809b7d0f29c8854c7f474182b61d97c0ae53c
 ESTIMATE_BASE_ZIP_HASH = "f95a6ebf7e42f804b7e396651a22911e1d9049b0c5785c3f40b6c1261ad88572"
 CANDIDATE_BASE_ZIP_HASH = "0a130603e43ebc003a38c002b5e526b976117d31ae8ef000d1fd773dff8dd34d"
 RETURN_BASE_ZIP_HASH = "f52bffae9df10914256b3888c6fea1f150c25de33a6332b0af1364a01f813ead"
+SNAPSHOT_BASE_ZIP_HASH = "c3f768eefa0e85ade90f862bd4d325420578876cec6a6add4597b6c8a90edfb0"
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_OCR_MODULES = (
     "diagnostics", "image_ocr", "mfds", "pi_package", "recognition", "package_matching",
@@ -335,6 +336,30 @@ def prepare_return_zip(original):
     return replace_files(original, replacements)
 
 
+# 재반입 지원 운영판에서 캐시 조건 검사와 저장 오류 진단만 교체한다.
+def prepare_snapshot_zip(original):
+    if hashlib.sha256(original).hexdigest() != SNAPSHOT_BASE_ZIP_HASH:
+        raise ValueError("UNREVIEWED_OCR_VERSION")
+    with zipfile.ZipFile(io.BytesIO(original)) as archive:
+        handler = archive.read("backend/lambda_function.py").decode()
+    marker = '                code, retryable = stage.upper() + "_SYSTEM_ERROR", True'
+    handler = replace_checked(handler, marker, marker + '''
+                if stage == "storage":
+                    # 원문·응답·인증정보를 제외하고 예외 종류와 서비스 오류 코드만 남긴다.
+                    response = getattr(exc, "response", {})
+                    reason = response.get("Error", {}).get("Code") if isinstance(response, dict) else None
+                    print("ocr_storage event_ref={} type={} reason={}".format(
+                        event_reference(event_id), type(exc).__name__, reason or "-"
+                    ), flush=True)''')
+    replacements = {
+        "backend/lambda_function.py": handler.encode(),
+        "backend/permit_cache.py": (ROOT / "ocr-lambda/backend/permit_cache.py").read_bytes(),
+    }
+    for name, content in replacements.items():
+        compile(content, name, "exec")
+    return replace_files(original, replacements)
+
+
 # 검토한 운영판에서 첫 전체 프레임과 마지막 보류 처리 위치만 보완한다.
 def _patch_verified_package(source):
     prediction = b"            fresh = self._predict(image, box, package=True, scale_factor=scale, refined=index == 3)"
@@ -469,7 +494,9 @@ def deploy(apply=False, activity_only=False, ocr_only=False, candidate=False):
         with urllib.request.urlopen(function["Code"]["Location"], timeout=30) as response:
             original = response.read()
         if name == "inha-capstone-02-ocr":
-            if ocr_only and hashlib.sha256(original).hexdigest() == RETURN_BASE_ZIP_HASH:
+            if ocr_only and hashlib.sha256(original).hexdigest() == SNAPSHOT_BASE_ZIP_HASH:
+                code = prepare_snapshot_zip(original)
+            elif ocr_only and hashlib.sha256(original).hexdigest() == RETURN_BASE_ZIP_HASH:
                 code = prepare_return_zip(original)
             else:
                 code = prepare_candidate_zip(original) if candidate else prepare_ocr_zip(original, ocr_only)

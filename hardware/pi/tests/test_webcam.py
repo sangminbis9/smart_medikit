@@ -158,6 +158,14 @@ def test_camera_check_preview_sample_limits():
         parse_args(["camera-check", "--preview", "--samples", "0"])
 
 
+# 실제 촬영 실험의 임시 추론 설정도 허용 범위를 검사한다.
+def test_run_detection_overrides():
+    args = parse_args(["run", "--local-test", "--image-size", "480", "--confidence", "0.15"])
+    assert args.local_test and args.image_size == 480 and args.confidence == 0.15
+    with pytest.raises(SystemExit):
+        parse_args(["run", "--confidence", "nan"])
+
+
 # 연속 검사에서 각 검출 원본을 화면에 전달하고 Ctrl+C로 카메라와 서버를 함께 닫는다.
 def test_camera_check_preview_uses_inference_frame_and_closes(monkeypatch):
     from medikit_pi.camera import Frame

@@ -48,6 +48,7 @@ class CaptureController:
             for still in (False, True)
         }
         self.quality_log = {}
+        self.last_package_diagnostic = float("-inf")
         self.camera, self.board, self.outbox, self.detector = camera, board, outbox, detector
         self.debounce = Debouncer(config["gpio"]["debounce_seconds"])
         self.clock = clock
@@ -278,6 +279,9 @@ class CaptureController:
                 or now < self.retry_at
                 or not frame.autofocus_ok
             ):
+                if now - self.last_package_diagnostic >= 2:
+                    LOGGER.info("포장 촬영 대기: %s %.0f%% · 연속 %.2f/%.2f초 · 자동초점 %s", candidate.label, candidate.confidence * 100, self.tracker.stable_duration, self.rules["stable_seconds"], "완료" if frame.autofocus_ok else "대기")
+                    self.last_package_diagnostic = now
                 return
             box = candidate.box
             # 화면 경계에 닿은 객체는 포장이 실제로 잘렸을 가능성이 있다.
@@ -303,6 +307,9 @@ class CaptureController:
                 or capture_motion > self.rules["package_capture_motion_threshold"]
                 or not self.quality_ok("package", frame, box)
             ):
+                if now - self.last_package_diagnostic >= 2:
+                    LOGGER.info("포장 촬영 대기: 움직임 %.3f/%.3f · 한도 %.3f/%.3f", local_motion, capture_motion, self.rules["package_motion_threshold"], self.rules["package_capture_motion_threshold"])
+                    self.last_package_diagnostic = now
                 return
             LOGGER.info(
                 "포장 감지: 신뢰도 %.0f%% · 연속 감지 %.1f초",

@@ -71,6 +71,8 @@ def parse_args(argv=None):
     run.add_argument(
         "--preview", action="store_true", help="브라우저로 Pi 카메라 영상과 포장 검출 박스 보기"
     )
+    run.add_argument("--confidence", type=float, help="이번 촬영 실행의 탐지 신뢰도")
+    run.add_argument("--image-size", type=int, choices=(320, 480, 640), help="이번 촬영 실행의 추론 크기")
     commands.add_parser("prepare-model", help="사전 학습 모델에 포장 설명을 저장")
     check = commands.add_parser("check-config", help="설정 형식 검사")
     check.add_argument(
@@ -107,9 +109,9 @@ def parse_args(argv=None):
     video.add_argument("--show", action="store_true", help="미리보기 창 표시")
     video.add_argument("--report", type=Path, help="촬영 상태 변화와 처리시간 보고서")
     args = parser.parse_args(argv)
+    if args.command in {"run", "camera-check"} and args.confidence is not None and not 0 < args.confidence <= 1:
+        parser.error("신뢰도는 0 초과 1 이하이어야 합니다.")
     if args.command == "camera-check":
-        if args.confidence is not None and not 0 < args.confidence <= 1:
-            parser.error("신뢰도는 0 초과 1 이하이어야 합니다.")
         if args.samples is not None and args.samples < 1:
             parser.error("--samples는 1 이상이어야 합니다.")
         if args.samples is None and not args.preview:
@@ -436,14 +438,16 @@ def main(argv=None):
 
             preview = LivePreview()
             preview.start()
-        if args.command == "camera-check":
-            from .webcam import run_camera_check
-
-            # 탐색용 임시 설정만 변경해 실제 촬영의 오탐 기준을 바꾸지 않는다.
+        if args.command in {"run", "camera-check"}:
+            # 명령행 실험값은 해당 프로세스에만 적용하고 설정 파일은 보존한다.
             if args.confidence is not None:
                 config["detector"]["confidence"] = args.confidence
             if args.image_size is not None:
                 config["detector"]["image_size"] = args.image_size
+            LOGGER.info("YOLOE 설정: 입력 크기 %d · 신뢰도 %.2f", config["detector"]["image_size"], config["detector"]["confidence"])
+        if args.command == "camera-check":
+            from .webcam import run_camera_check
+
             configure_camera_logging()
             return run_camera_check(config, args.samples, preview=preview)
         if args.command == "run" and args.local_test:

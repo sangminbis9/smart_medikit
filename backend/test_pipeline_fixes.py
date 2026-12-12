@@ -279,7 +279,7 @@ def test_review_none_is_idempotent():
         resolve_review(store, "test", "e2", {"direction": "OUT", "productCode": "000000001"})
 
 
-# 같은 촬영의 허가 수량만 전체·잔여에 보완하고 입력값으로 덮어쓸 수 없다.
+# 확인된 포장 수량 또는 사용자 입력을 비어 있는 전체·잔여 수량에 보완한다.
 def test_initial_quantity_backfill():
     store = Mock()
     store.package.return_value = {
@@ -296,9 +296,23 @@ def test_initial_quantity_backfill():
     values = store.initial.call_args.args[2]
     assert values[":inventory"]["initial_qty"] == values[":inventory"]["estimated_qty"] == 3
     assert values[":old_inventory"]["estimated_qty"] is None
+    confirm_initial(store, {"box": "test"}, "p1", {"condition": "NEW", "actualExpiry": None, "remainingQty": 10})
+    values = store.initial.call_args.args[2]
+    assert values[":inventory"]["initial_qty"] == values[":inventory"]["estimated_qty"] == 10
+    store.package.return_value["inventory"]["estimated_qty"] = 3
     with pytest.raises(ApiError, match="INVALID_INITIAL"):
         confirm_initial(store, {"box": "test"}, "p1", {"condition": "NEW", "actualExpiry": None, "remainingQty": 10})
-    store.initial.assert_called_once()
+
+
+# 새 약의 수량은 0이나 수량을 관리하지 않는 제형으로 저장하지 않는다.
+def test_new_quantity_rejects_invalid_values():
+    store = Mock()
+    store.package.return_value = {"first_registration_pending": True, "kind": "OTC",
+                                  "inventory": {"stock_enabled": True, "estimated_qty": None, "initial_qty": None}}
+    for count in (0, -1):
+        with pytest.raises(ApiError):
+            confirm_initial(store, {"box": "test"}, "p1", {"condition": "NEW", "actualExpiry": None, "remainingQty": count})
+    store.initial.assert_not_called()
 
 
 # 허가 규격이 여러 개면 빈 수량을 유지하고, 단일 규격의 기존 포장만 채운다.

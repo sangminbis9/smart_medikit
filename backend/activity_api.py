@@ -471,7 +471,7 @@ def confirm_initial(store, config, package_id, body):
         raise ApiError(422, "INVALID_CONDITION", "약품 상태를 선택해 주세요.")
     expiry = actual_date(body["actualExpiry"])
     remaining = body["remainingQty"]
-    if condition == "NEW" and (expiry is not None or remaining is not None):
+    if condition == "NEW" and expiry is not None:
         raise ApiError(422, "INVALID_INITIAL", "약품 정보를 다시 확인해 주세요.")
     if remaining is not None:
         remaining = quantity(remaining, allow_zero=True)
@@ -479,6 +479,9 @@ def confirm_initial(store, config, package_id, body):
     inventory = package.get("inventory")
     stock_enabled = isinstance(inventory, dict) and inventory.get("stock_enabled") is True
     missing_quantity = stock_enabled and inventory.get("estimated_qty") is None
+    if condition == "NEW" and remaining is not None:
+        if remaining < 1 or not missing_quantity or inventory.get("initial_qty") is not None or package.get("kind") != "OTC":
+            raise ApiError(422, "INVALID_INITIAL", "초기 수량을 입력할 수 없어요.")
     medicine = {}
     if condition == "NEW":
         codes = package.get("product_codes")
@@ -486,7 +489,8 @@ def confirm_initial(store, config, package_id, body):
             medicine = store.inventory.get_item(Key={"pk": f"MEDICINE#{codes[0]}", "sk": "META"}, ConsistentRead=True).get("Item") or {}
         if (missing_quantity and inventory.get("initial_qty") is None and package.get("kind") == "OTC"
                 and medicine.get("form") in ("TABLET", "CAPSULE")):
-            remaining = new_package_quantity(package, medicine)
+            if remaining is None:
+                remaining = new_package_quantity(package, medicine)
     # 제조일을 알 수 없으므로 반입일 기준 결과는 실제 만료일이 아닌 임시 기준일이다.
     temporary_date = None
     if condition == "NEW" and package.get("first_stored_at"):

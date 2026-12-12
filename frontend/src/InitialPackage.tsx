@@ -45,7 +45,6 @@ export default function InitialPackage({ kit }: { kit: Medkit }) {
             condition,
             actualExpiry: condition === 'USED' && expiry ? expiry : null,
             remainingQty:
-              condition === 'USED' &&
               item.inventory?.stock_enabled &&
               count !== ''
                 ? Number(count)
@@ -84,6 +83,7 @@ export default function InitialPackage({ kit }: { kit: Medkit }) {
               disabled={saving}
               onChange={function change(event) {
                 setCondition(event.target.value);
+                setCount('');
               }}
             >
               <option value="NEW">새것</option>
@@ -105,15 +105,12 @@ export default function InitialPackage({ kit }: { kit: Medkit }) {
               </label>
             </>
           )}
-          {item.inventory?.stock_enabled && condition === 'NEW' && (
-            <p>식약처 포장단위가 확인되면 전체 수량이 자동으로 입력돼요.</p>
-          )}
-          {item.inventory?.stock_enabled && condition === 'USED' && (
+          {item.inventory?.stock_enabled && (condition === 'USED' || item.inventory.estimated_qty == null) && (
             <label>
-              잔여 수량{' '}
+              {condition === 'NEW' ? '전체 수량' : '잔여 수량'}{' '}
               <input
                 type="number"
-                min="0"
+                min={condition === 'NEW' ? '1' : '0'}
                 max="1000000"
                 step="1"
                 value={count}

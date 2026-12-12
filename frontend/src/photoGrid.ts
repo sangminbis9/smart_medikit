@@ -49,7 +49,11 @@ export function tableRules(
 }
 
 //  각 셀의 중심을 가장 가까운 경계선의 기울기로 약품명 열에 투영한다.
-export function alignCells(lines: PhotoLine[], rules: Rule[], left: number) {
+export function alignCells(
+  lines: PhotoLine[],
+  rules: Rule[],
+  left: number,
+): PhotoLine[] {
   if (!rules.length) return lines;
   return lines.map(function project(line) {
     const dx = line.x0 - left;
@@ -65,6 +69,58 @@ export function alignCells(lines: PhotoLine[], rules: Rule[], left: number) {
         shift = dx * rule.slope;
       }
     }
-    return { ...line, y0: line.y0 - shift, y1: line.y1 - shift, band };
+    return {
+      ...line,
+      originalY: [line.y0, line.y1] as [number, number],
+      y0: line.y0 - shift,
+      y1: line.y1 - shift,
+      band,
+    };
   });
+}
+
+// 글자 사이의 빈 세로 구간을 찾아 한글 마지막 획을 숫자로 오인하지 않도록 자른다.
+export function strengthBox(pixels: ImageData, line: PhotoLine, count: number) {
+  const [a, b] = line.originalY ?? [line.y0, line.y1];
+  const h = b - a;
+  const left = Math.max(0, Math.floor(line.x0)),
+    right = Math.min(pixels.width, Math.ceil(line.x1 + 3));
+  const top = Math.max(0, Math.floor(a - 2)),
+    bottom = Math.min(pixels.height, Math.ceil(b + 2));
+  const gaps: number[] = [];
+  const spaces: number[] = [];
+  let run = 0;
+  for (let x = left; x < right; x++) {
+    let ink = 0;
+    for (
+      let y = top + Math.ceil(h * 0.13);
+      y < bottom - Math.ceil(h * 0.1);
+      y++
+    )
+      if (pixels.data[(y * pixels.width + x) * 4 + 1] < 135) ink++;
+    if (ink < 2) run++;
+    else {
+      if (run >= 2) gaps.push(x - run / 2);
+      if (run > h * 0.21) spaces.push(x - run / 2);
+      run = 0;
+    }
+  }
+  const expected = left + h * count * 0.86;
+  const start = gaps
+    .filter(function near(v) {
+      return Math.abs(v - expected) < h * 0.6;
+    })
+    .sort(function nearest(a, b) {
+      return Math.abs(a - expected) - Math.abs(b - expected);
+    })[0];
+  if (!start) return;
+  const end = spaces.find(function gap(v) {
+    return v - start > h * 1.5;
+  });
+  return {
+    left: Math.ceil(start),
+    right: Math.min(right, end ?? right),
+    top,
+    bottom,
+  };
 }

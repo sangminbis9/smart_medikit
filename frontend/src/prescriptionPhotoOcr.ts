@@ -1,8 +1,9 @@
-import { tableRules, alignCells } from './photoGrid';
+import { strengthBox, tableRules, alignCells } from './photoGrid';
 import { createWorker, OEM, PSM, type Line } from 'tesseract.js';
 import workerPath from 'tesseract.js/dist/worker.min.js?url';
 import corePath from 'tesseract.js-core/tesseract-core-lstm.wasm.js?url';
 import {
+  verifiedStrength,
   fillDirections,
   photoRows,
   reconcileRows,
@@ -190,13 +191,86 @@ export async function readPrescriptionPhoto(
     const padded = { ...column, left: Math.max(0, left - h * 1.5) };
     const retry = await reread(padded.left, column.right + h, PSM.SINGLE_BLOCK);
     const rows = reconcileRows(initial, photoRows(retry, padded), h);
+
+    // 작은 한 줄에 여백을 주고 원본 비율로 확대한다.
+    async function single(
+      left: number,
+      top: number,
+      right: number,
+      bottom: number,
+      scale: number,
+    ) {
+      const piece = document.createElement('canvas');
+      const width = right - left,
+        height = bottom - top;
+      if (width < 4 || height < 4) return [];
+      piece.width = Math.ceil(width * scale) + 32;
+      piece.height = Math.ceil(height * scale) + 32;
+      try {
+        const ctx = piece.getContext('2d');
+        if (!ctx) return [];
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, piece.width, piece.height);
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(
+          canvas,
+          left,
+          top,
+          width,
+          height,
+          16,
+          16,
+          width * scale,
+          height * scale,
+        );
+        return await recognize(piece, PSM.SINGLE_LINE);
+      } finally {
+        piece.width = 0;
+        piece.height = 0;
+      }
+    }
+    // 이웃 행보다 오른쪽에서 시작하는 제품명은 왼쪽 한 글자 여백을 포함해 다시 확인한다.
+    for (const [index, row] of rows.entries()) {
+      const before = rows[index - 1],
+        after = rows[index + 1];
+      if (!before || !after || !row.medicine.name) continue;
+      const startX = (before.line.x0 + after.line.x0) / 2;
+      const dx = row.line.x0 - startX;
+      if (dx < h * 0.48 || dx > h * 1.5) continue;
+      const [a, b] = row.line.originalY ?? [row.line.y0, row.line.y1];
+      const x0 = Math.max(0, startX - h * 0.22);
+      const read = await single(
+        x0,
+        a - 2,
+        Math.min(column.right, row.line.x1 + 5),
+        b + 2,
+        2,
+      );
+      const nameLine = {
+        ...row.line,
+        x0,
+        text: read
+          .map(function part(c) {
+            return c.text;
+          })
+          .join(''),
+        words: read.flatMap(function parts(c) {
+          return c.words ?? [c];
+        }),
+      };
+      const checked = photoRows([nameLine], padded);
+      if (
+        checked.length === 1 &&
+        checked[0].medicine.name.length === row.medicine.name.length + 1 &&
+        checked[0].medicine.name.endsWith(row.medicine.name)
+      ) {
+        rows[index] = reconcileRows([row], checked, h)[0];
+      }
+    }
     const first = fillDirections(rows, aligned, top, h);
-    if (
-      !first.some(function missing(item) {
-        return item.name && (!item.dose || !item.frequency || !item.days);
-      })
-    )
-      return first;
+    const needsGuide = first.some(function missing(item) {
+      return item.name && (!item.dose || !item.frequency || !item.days);
+    });
     // 제목과 이미 인식된 지시의 위치를 이용해 복약 안내만 확대한다.
     const hints = aligned.filter(function guide(c) {
       return (
@@ -222,7 +296,9 @@ export async function readPrescriptionPhoto(
         }),
       ),
     );
-    const extra = await reread(start, canvas.width, PSM.SPARSE_TEXT, limit);
+    const extra = needsGuide
+      ? await reread(start, canvas.width, PSM.SPARSE_TEXT, limit)
+      : [];
     const second = fillDirections(
       rows,
       [
@@ -234,7 +310,7 @@ export async function readPrescriptionPhoto(
       top,
       h,
     );
-    return first.map(function complete(item, i) {
+    const results = first.map(function complete(item, i) {
       const other = second[i];
       if (!other.dose || !other.frequency || !other.days) return item;
       if (
@@ -245,6 +321,93 @@ export async function readPrescriptionPhoto(
         return { name: item.name, strength: item.strength };
       return other;
     });
+    // 정렬된 복약 열에서 글자가 깨진 셀만 한 줄 판독한다. 보관 행은 대상에서 제외한다.
+    const guides = aligned.filter(function known(c) {
+      return /회\s*\d+\s*일/.test(c.text) && c.x0 >= start;
+    });
+    for (const [i, row] of rows.entries()) {
+      const item = results[i];
+      if (!item.name || item.dose || item.days || item.frequency) continue;
+      const cells = aligned.filter(function same(c) {
+        return (
+          c.band === row.line.band &&
+          c.x0 >= start &&
+          Math.abs(c.y0 - row.line.y0) < h * 0.8 &&
+          !/온|보관|도|°|~/.test(c.text) &&
+          guides.some(function near(g) {
+            return Math.abs(g.x0 - c.x0) < h && Math.abs(g.x1 - c.x1) < 2 * h;
+          })
+        );
+      });
+      if (cells.length !== 1) continue;
+      const cell = cells[0];
+      const [y0, y1] = cell.originalY ?? [cell.y0, cell.y1];
+      // 서로 다른 배율에서 완전한 지시가 두 번 일치할 때만 복원한다.
+      const readings = [];
+      for (const scale of [1.5, 2.5, 3]) {
+        const read = await single(
+          cell.x0 - 4,
+          y0 - 4,
+          cell.x1 + 4,
+          y1 + 4,
+          scale,
+        );
+        const [candidate] = fillDirections(
+          [row],
+          [
+            {
+              ...cell,
+              text: read
+                .map(function text(c) {
+                  return c.text;
+                })
+                .join(''),
+            },
+          ],
+          top,
+          h,
+        );
+        if (candidate.dose && candidate.frequency && candidate.days)
+          readings.push(candidate);
+        if (readings.length === 2) break;
+      }
+      if (
+        readings.length === 2 &&
+        readings[0].dose === readings[1].dose &&
+        readings[0].frequency === readings[1].frequency &&
+        readings[0].days === readings[1].days
+      )
+        results[i] = readings[0];
+    }
+    // 한글 판독을 모두 끝낸 뒤 숫자가 인쇄된 행의 함량 부분만 영어로 확인한다.
+    let english = false;
+    if (pixels)
+      for (const [i, row] of rows.entries()) {
+        const item = results[i];
+        if (!item.name || item.strength) continue;
+        const suffix = row.line.text
+          .normalize('NFKC')
+          .replace(/\s/g, '')
+          .slice(item.name.length);
+        if (!/^\d/.test(suffix)) continue;
+        const box = strengthBox(pixels, row.line, item.name.length);
+        if (!box) continue;
+        if (!english) {
+          await Promise.race([
+            worker.reinitialize('eng', OEM.LSTM_ONLY),
+            failure,
+          ]);
+          english = true;
+        }
+        const read = await single(box.left, box.top, box.right, box.bottom, 2);
+        if (read.length === 1)
+          item.strength = verifiedStrength(
+            read[0].text,
+            read[0].confidence,
+            suffix,
+          );
+      }
+    return results;
   } finally {
     signal.removeEventListener('abort', abort);
     canvas.width = 0;

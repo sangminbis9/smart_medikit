@@ -1,4 +1,5 @@
 import {
+  verifiedStrength,
   fillDirections,
   photoRows,
   photoNameColumn,
@@ -228,6 +229,35 @@ describe('약품 표 재판독', function retryTable() {
       {
         name: '가상약캡슐',
         strength: '200mg',
+        dose: '1캡슐',
+        frequency: 3,
+        days: 3,
+      },
+    ]);
+  });
+});
+
+// 단위 문자가 숫자로 오독된 경우 숫자를 임의로 변환하지 않는다.
+describe('함량과 캡슐 복약 문구 재판독', function verify() {
+  it('영어 단위와 앞자리 숫자가 모두 확인된 경우에만 복원한다', function strength() {
+    expect(verifiedStrength('10 mg', 95, '1009')).toBe('10mg');
+    expect(verifiedStrength('200mg', 95, '200170')).toBe('200mg');
+    expect(verifiedStrength('200mg', 95, '')).toBe('');
+    expect(verifiedStrength('200170', 95, '200170')).toBe('');
+    expect(verifiedStrength('20mg', 95, '1009')).toBe('');
+    expect(verifiedStrength('10mg', 42, '1009')).toBe('');
+  });
+  it('캡술과 캡슬의 제형 오독을 복구하고 단위 없는 숫자는 보류한다', function capsule() {
+    expect(
+      extractPhotoMedicines([
+        line('약품명', 140, 20),
+        line('가상시험캡술200170 [효능]', 90, 90),
+        line('1캡슬씩3회3일분', 600, 90),
+      ]),
+    ).toEqual([
+      {
+        name: '가상시험캡슐',
+        strength: '',
         dose: '1캡슐',
         frequency: 3,
         days: 3,

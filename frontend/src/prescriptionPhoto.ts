@@ -11,11 +11,12 @@ export type PhotoLine = {
   x1: number;
   y1: number;
   band?: number;
+  originalY?: [number, number];
   words?: { text: string; confidence: number }[];
 };
 
 const forms =
-  '장용캡슐|서방캡슐|캡슐|캡슬|캅셀|시럽|현탁액|점안액|점이액|점비액|내복액|과립|연고|크림|패취|패치|흡입제|정|액|겔|산';
+  '장용캡슐|서방캡슐|캡슐|캡슬|캡술|캅셀|시럽|현탁액|점안액|점이액|점비액|내복액|과립|연고|크림|패취|패치|흡입제|정|액|겔|산';
 const medicineStart = new RegExp(
   `^([가-힣a-z][가-힣a-z0-9-]{1,60}?(?:${forms}))(?=\\d|[^가-힣a-z]|$)`,
   'i',
@@ -123,7 +124,7 @@ export function photoRows(lines: PhotoLine[], column = photoNameColumn(lines)) {
       confidence < 65
         ? { name: '', strength: '' }
         : {
-            name: name.replace(/캡슬$/, '캡슐'),
+            name: name.replace(/캡[슬술]$/, '캡슐'),
             strength:
               (rest === strength ||
                 (strength &&
@@ -250,4 +251,23 @@ export function fillDirections(
       result.dose += form;
     return result;
   });
+}
+
+// 단위가 실제로 판독되고 앞서 읽은 숫자와 일치할 때만 함량을 채운다.
+export function verifiedStrength(
+  raw: string,
+  confidence: number,
+  evidence: string,
+) {
+  const text = raw.normalize('NFKC').replace(/\s/g, '');
+  const match = text.match(/^(\d+(?:\.\d+)?)(mg|mcg|ml|g|μg|iu|%)$/i);
+  if (
+    !match ||
+    confidence < 75 ||
+    !evidence.startsWith(match[1]) ||
+    Number(match[1]) <= 0
+  )
+    return '';
+  if (evidence[match[1].length] === '.') return '';
+  return match[1] + match[2].toLowerCase();
 }

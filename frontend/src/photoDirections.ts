@@ -15,7 +15,7 @@ const storage =
   /실온|상온|냉장|냉동|차광|보관|온도|°|도씨|^도$|\d\s*도|[~〜∼–—-]/i;
 const numberCell = /^(?:0|[1-9]\d*)(?:\.\d+)?$/;
 const phrase =
-  /(?<![\d.,/+-])(\d+(?:\.\d+)?)(정|캡슐|캡셀|포|알|mL|병|개)씩?(?:하루|1일)?([1-9]\d?)회([1-9]\d{0,2})일(?:분|수)?(?!\d)/gi;
+  /(?<![\d.,/+-])(\d+(?:\.\d+)?)(정|캡[슐슬술]|캡셀|포|알|mL|병|개)씩?(?:하루|1일)?([1-9]\d?)회([1-9]\d{0,2})일(?:분|수)?(?!\d)/gi;
 
 // 약품명 재판독 시에도 원본의 오른쪽 열을 사용한다.
 export function readDirections(
@@ -95,7 +95,7 @@ export function readDirections(
       for (const match of text.split(storage, 1)[0].matchAll(phrase)) {
         if (Number(match[1]) > 0)
           candidates.push({
-            dose: match[1] + match[2],
+            dose: match[1] + match[2].replace(/^캡[슬술]$/, '캡슐'),
             frequency: Number(match[3]),
             days: Number(match[4]),
           });

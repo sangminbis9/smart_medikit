@@ -466,7 +466,7 @@ test('약품 상세에서 번호별 구분선과 임시 기준일을 표시한�
     });
   });
   await page.goto('/');
-  const expiry = page.getByText('유통기한: 2027.02.01 (임시)', { exact: true });
+  const expiry = page.getByText('유통기한: 2027.02.01', { exact: true });
   await expect(expiry).toBeVisible();
   // 작은 화면에서도 날짜가 카드 바깥으로 잘리지 않아야 한다.
   expect(
@@ -483,9 +483,7 @@ test('약품 상세에서 번호별 구분선과 임시 기준일을 표시한�
     .getByRole('link', { name: '검증 전용 합성 제품 상세 보기' })
     .click();
   const detail = page.locator('.detail-content');
-  await expect(
-    detail.getByText('2027.02.01 (임시)', { exact: true }),
-  ).toBeVisible();
+  await expect(detail.getByText('2027.02.01', { exact: true })).toBeVisible();
   const rows = detail.locator('.usage-precautions .usage-numbered');
   await expect(rows).toHaveText([
     '1. 첫 번째 항목 1일 2회',
@@ -500,7 +498,7 @@ test('약품 상세에서 번호별 구분선과 임시 기준일을 표시한�
   ).toBe(true);
   await page.goto('/care/headache');
   await expect(page.locator('.care-related-package')).toContainText(
-    '유통기한: 2027.02.01 (임시)',
+    '유통기한: 2027.02.01',
   );
 });
 

@@ -166,15 +166,16 @@ describe('표시 정책', function policies() {
   it('처방약은 정수가 아닌 회분을 표시한다', function prescription() {
     expect(stockLabel(makeDemo().packages[2])).toBe('잔여 6회분');
   });
-  // 임시 기준일을 실제 사용 가능 기한으로 바꿔 표시하지 않는다.
-  it('임시 관리 날짜는 실제 유효기간으로 표시하지 않는다', function temporaryExpiry() {
+  // 표시 문구와 관계없이 확인된 날짜만 만료 여부를 판단한다.
+  it('확인된 날짜를 우선하고 임시 기준일에는 만료 표시를 붙이지 않는다', function temporaryExpiry() {
     const item = makeDemo().packages[1];
     item.expiry = {
       actual_expiry: '2027-12-01',
       verified: false,
       temporary_management_date: '2027-01-01',
     };
-    expect(expiryLabel(item)).toBe('유통기한: 2027.01.01 (임시)');
+    expect(expiryLabel(item, '2027-01-02')).toBe('유통기한: 2027.01.01');
+    expect(item.expiry.verified).toBe(false);
     item.expiry.verified = true;
     expect(expiryLabel(item, '2027-12-01')).toBe('유통기한: 2027.12.01');
     item.expiry.verified = false;

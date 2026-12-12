@@ -253,7 +253,7 @@ export function expiryValue(item: Package, today = dayKey()): string {
   if (expiry.verified && expiry.actual_expiry)
     return `${expiry.actual_expiry.replaceAll('-', '.')}${expiry.actual_expiry < today ? ' · 만료' : ''}`;
   if (expiry.temporary_management_date)
-    return `${expiry.temporary_management_date.replaceAll('-', '.')} (임시)`;
+    return `${expiry.temporary_management_date.replaceAll('-', '.')}`;
   return '미확인';
 }
 

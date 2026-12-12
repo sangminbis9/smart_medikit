@@ -363,7 +363,45 @@ def list_activity(store, config):
         except Exception as error:
             # 부가 성분 조회 장애가 복용 기록 조회와 확인을 막지 않게 한다.
             logging.warning("반출 중복 성분 조회 실패: %s", type(error).__name__)
-    return {"pending": pending, "history": history, "reviews": list_reviews(store, box)}
+    result = {"pending": pending, "history": history, "reviews": list_reviews(store, box)}
+    try:
+        result["notices"] = list_notices(store, box, events)
+    except Exception:
+        # 알림 조회 장애가 복용 기록 확인을 방해하지 않게 한다.
+        result["notices"] = None
+    return result
+
+
+# 발송 성공 여부와 관계없이 서버에 기록된 등록·반출 알림을 읽는다.
+def list_notices(store, box, events):
+    captures = {item.get("sk", "").removeprefix("CAPTURE#"): item
+                for item in store.records(box, "CAPTURE#") if item.get("archived") is not True}
+    event_times = {item["eventId"]: item["occurredAt"] for item in events}
+    result = []
+    for item in store.records(box, "NOTICE#"):
+        if item.get("archived") is True:
+            continue
+        notice_id, kind = item.get("notification_id"), item.get("kind")
+        if not isinstance(notice_id, str) or not ID_PATTERN.fullmatch(notice_id):
+            continue
+        if item.get("sk") != f"NOTICE#{notice_id}" or kind not in ("INITIAL_REGISTRATION", "OUT_CONFIRMATION"):
+            continue
+        target = item.get("event_id") if kind == "OUT_CONFIRMATION" else item.get("package_id")
+        if not isinstance(target, str) or not ID_PATTERN.fullmatch(target):
+            continue
+        capture = captures.get(notice_id, {})
+        stage = capture.get("SESSION_CLOSED") or capture.get("MOVEMENT_REQUESTED") or capture.get("OCR_REQUESTED") or {}
+        occurred = item.get("occurred_at") or event_times.get(notice_id) or stage.get("captured_at") or stage.get("occurred_at") or capture.get("received_at")
+        try:
+            timestamp(occurred)
+        except (ValueError, TypeError):
+            occurred = None
+        name = item.get("medicine_name")
+        if not isinstance(name, str) or not name.strip() or len(name) > 200:
+            name = None
+        result.append({"id": notice_id, "kind": kind, "target": target, "medicineName": name, "occurredAt": occurred})
+    result.sort(key=lambda item: timestamp(item["occurredAt"]) if item["occurredAt"] else datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+    return result
 
 
 # 외부에서 방향이 확인된 반출만 사용자 확인으로 확정한다.

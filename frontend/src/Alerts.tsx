@@ -1,14 +1,63 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { z } from 'zod';
+import { activityUrl } from './activity';
 import { displayMedicineName, timeLabel, type Alert } from './data';
 import type { Medkit } from './useMedkit';
 import { Badge, EmptyState, Note } from './ui';
+
+const noticeSchema = z.object({
+  id: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/),
+  kind: z.enum(['INITIAL_REGISTRATION', 'OUT_CONFIRMATION']),
+  target: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/),
+  medicineName: z.string().nullable(),
+  occurredAt: z.iso.datetime({ offset: true }).nullable(),
+});
 
 // 주의정보의 종류와 검사 범위를 분리해 표시한다.
 export default function Alerts({ kit }: { kit: Medkit }) {
   const [filter, setFilter] = useState('전체');
   const [selected, setSelected] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
+  const [history, setHistory] = useState<z.infer<typeof noticeSchema>[]>([]);
+  const [historyStatus, setHistoryStatus] = useState<
+    'loading' | 'ready' | 'error'
+  >('loading');
+  const loadHistory = useCallback(async function loadHistory() {
+    const base = activityUrl();
+    if (!base) {
+      setHistoryStatus('error');
+      return;
+    }
+    try {
+      const response = await fetch(`${base}/activity`, { cache: 'no-store' });
+      if (!response.ok) throw new Error('NOTICES_UNAVAILABLE');
+      const parsed = z
+        .object({ notices: z.array(noticeSchema) })
+        .parse(await response.json());
+      setHistory(parsed.notices);
+      setHistoryStatus('ready');
+    } catch {
+      setHistoryStatus('error');
+    }
+  }, []);
+  // 화면 진입과 복귀 시 발송 이력을 새로 조회한다.
+  useEffect(
+    function observeHistory() {
+      if (kit.demo) return;
+      void loadHistory();
+      function refresh() {
+        if (!document.hidden) void loadHistory();
+      }
+      document.addEventListener('visibilitychange', refresh);
+      window.addEventListener('online', refresh);
+      return function cleanup() {
+        document.removeEventListener('visibilitychange', refresh);
+        window.removeEventListener('online', refresh);
+      };
+    },
+    [kit.demo, loadHistory],
+  );
   // 알림 필터는 서버의 확인 상태를 변경하지 않는다.
   const alerts = kit.data.alerts.filter(function matches(alert) {
     return (
@@ -46,10 +95,12 @@ export default function Alerts({ kit }: { kit: Medkit }) {
           알림·설치 안내
         </Link>
       </div>
-      {kit.data.alerts_status === 'UNAVAILABLE' && !kit.demo && (
+      {historyStatus === 'error' && !kit.demo && (
         <Note>
-          알림 이력이 아직 연결되지 않았어요. 빈 목록이 주의정보가 없다는 뜻은
-          아니에요.
+          알림 이력을 불러오지 못했어요.
+          <button type="button" className="text-button" onClick={loadHistory}>
+            다시 시도
+          </button>
         </Note>
       )}
       <div className="chips section-gap">
@@ -72,12 +123,42 @@ export default function Alerts({ kit }: { kit: Medkit }) {
           },
         )}
       </div>
-      {!alerts.length ? (
+      {!kit.demo && filter !== '주의정보' && history.length > 0 && (
+        <div className="notice-list section-gap">
+          {history.map(function historyCard(item) {
+            const registration = item.kind === 'INITIAL_REGISTRATION';
+            const destination = registration
+              ? `/?new_package=${encodeURIComponent(item.target)}`
+              : `/schedule?out_event=${encodeURIComponent(item.target)}`;
+            return (
+              <Link className="notice-card" key={item.id} to={destination}>
+                <span className="flex items-center justify-between gap-3">
+                  <Badge tone="amber">
+                    {registration ? '등록 확인' : '복용 확인'}
+                  </Badge>
+                  {item.occurredAt && (
+                    <small>{timeLabel(item.occurredAt)}</small>
+                  )}
+                </span>
+                <strong>
+                  {registration
+                    ? '처음 등록된 약입니다'
+                    : `${item.medicineName || '꺼낸 약'}을 복용/사용하셨나요?`}
+                </strong>
+                {registration && <p>기본 정보를 입력해주세요.</p>}
+              </Link>
+            );
+          })}
+        </div>
+      )}
+      {!alerts.length &&
+      (kit.demo || filter === '주의정보' || history.length === 0) &&
+      historyStatus !== 'loading' ? (
         <EmptyState title="표시할 알림이 없어요">
           서버에서 받은 주의정보와 확인 요청이 여기에 표시돼요. 알림이 없다고
           약품의 안전성이 확인된 것은 아니에요.
         </EmptyState>
-      ) : (
+      ) : alerts.length > 0 ? (
         <div className="alerts-grid">
           <div className="notice-list">
             {alerts.map(
@@ -206,7 +287,7 @@ export default function Alerts({ kit }: { kit: Medkit }) {
             </section>
           )}
         </div>
-      )}
+      ) : null}
     </div>
   );
 }

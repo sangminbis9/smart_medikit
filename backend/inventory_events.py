@@ -100,7 +100,7 @@ def transition(package, recognition, movement, now=None):
             notification = {"kind": "INITIAL_REGISTRATION", "package_id": package_id}
     if notification:
         notification.update(pk=f"BOX#{box}", sk=f"NOTICE#{event_id}", notification_id=event_id,
-                            delivery_status="PENDING")
+                            occurred_at=occurred, delivery_status="PENDING")
     return updated, activity, notification
 
 

@@ -2,7 +2,7 @@
 
 from unittest.mock import Mock
 import pytest
-from activity_api import confirm_activity, confirm_initial, list_activity, ApiError, DynamoStore
+from activity_api import confirm_activity, confirm_initial, list_activity, list_notices, ApiError, DynamoStore
 
 
 # 물리 반출 기록과 제품 제형이 있는 합성 저장소를 만든다.
@@ -14,6 +14,25 @@ def store():
     value.package.return_value = {'first_registration_pending': True, 'inventory': {'stock_enabled': True, 'estimated_qty': 10}}
     value.form.return_value = 'TABLET'
     return value
+
+
+# 신규 알림과 기존 촬영 기록에서 시각을 읽고 발송 대기 항목도 보존한다.
+def test_notice_history_includes_pending_and_legacy():
+    value = store()
+    capture = {'sk': 'CAPTURE#e2', 'received_at': '2026-11-10T02:00:00Z'}
+    notices = [
+        {'sk': 'NOTICE#e1', 'notification_id': 'e1', 'kind': 'OUT_CONFIRMATION',
+         'event_id': 'e1', 'medicine_name': '합성 약', 'delivery_status': 'PENDING'},
+        {'sk': 'NOTICE#e2', 'notification_id': 'e2', 'kind': 'INITIAL_REGISTRATION',
+         'package_id': 'p2', 'delivery_status': 'SENT'},
+        {'sk': 'NOTICE#ignored', 'notification_id': 'ignored', 'kind': 'OTHER'},
+    ]
+    value.records.side_effect = lambda box, prefix: [capture] if prefix == 'CAPTURE#' else notices
+    events = [{'eventId': 'e1', 'occurredAt': '2026-11-10T01:00:00Z'}]
+    result = list_notices(value, 'test', events)
+    assert [item['id'] for item in result] == ['e2', 'e1']
+    assert result[0]['occurredAt'] == capture['received_at']
+    assert result[1]['medicineName'] == '합성 약'
 
 
 # Y 응답은 입력한 수량만 전달하고 N 응답은 재고 차감 없이 이력에 남긴다.

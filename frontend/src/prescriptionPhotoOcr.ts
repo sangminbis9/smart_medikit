@@ -1,5 +1,10 @@
 import { confirmedSchedule, guideCell } from './photoDirections';
-import { doseTable, tableValues } from './photoTable';
+import {
+  capsuleCandidate,
+  numericRowStarts,
+  doseTable,
+  tableValues,
+} from './photoTable';
 import {
   printedRows,
   missingGuide,
@@ -392,6 +397,34 @@ export async function readPrescriptionPhoto(
               Math.abs(c.y0 - b.y0) < h * 0.6,
           ),
       );
+      // 숫자 위치가 확실하면 이름이 빠지거나 두 행의 획이 붙어도 독립된 입력칸을 확보한다.
+      const starts = numericRowStarts(aligned, table.edges, top, h);
+      for (const y of starts) {
+        const near = boxes.find((b) => Math.abs(b.y0 - y) < h * 0.58);
+        if (!near) {
+          const cropped = printedRows(
+            pixels,
+            left + h * 1.4,
+            column.right,
+            y - h * 0.06,
+            y + h * 1.05,
+            h,
+          ).find((b) => b.x1 - b.x0 > h * 1.4);
+          if (cropped) boxes.push(cropped);
+        }
+        if (rows.some((r) => Math.abs(r.line.y0 - y) < h * 0.59)) continue;
+        rows.push({
+          line: {
+            x0: left,
+            x1: column.right,
+            y0: y,
+            y1: y + h,
+            text: '',
+            confidence: 0,
+          },
+          medicine: { name: '', strength: '' },
+        });
+      }
       if (boxes.length)
         await Promise.race([
           worker.reinitialize('kor', OEM.LSTM_ONLY),
@@ -399,11 +432,13 @@ export async function readPrescriptionPhoto(
         ]);
       for (const box of boxes.slice(0, 30)) {
         const current = rows.find(
-          (r) => Math.abs(r.line.y0 - box.y0) < h * 0.55,
+          (r) => Math.abs(r.line.y0 - box.y0) < h * 0.59,
         );
         if (current?.medicine.name && current.line.x0 - box.x0 < h * 0.35)
           continue;
         const seen = new Set<string>();
+        const complete = new Map<string, (typeof rows)[number]>();
+        let recovered = false;
         for (const scale of [1.5, 2, 1]) {
           const read = await single(
             box.x0 - 7,
@@ -418,8 +453,12 @@ export async function readPrescriptionPhoto(
             confidence: Math.min(...read.map((c) => c.confidence)),
             words: read.flatMap((c) => c.words ?? [c]),
           };
-          const next = photoRows([line], column)[0];
+          let next = photoRows([line], column)[0];
+          const capsule = capsuleCandidate(line);
+          if (!next?.medicine.name && capsule)
+            next = { line, medicine: { name: capsule.name, strength: '' } };
           if (!next?.medicine.name) continue;
+          if (capsule?.suffix) complete.set(next.medicine.name, next);
           const name = next.medicine.name;
           if (
             current?.medicine.name &&
@@ -434,9 +473,65 @@ export async function readPrescriptionPhoto(
               current.line = line;
               current.medicine = next.medicine;
             } else rows.push(next);
+            recovered = true;
             break;
           }
           seen.add(name);
+        }
+        // 함량이 붙은 긴 행은 마지막 한글과 숫자 사이의 공백을 찾아 이름만 다시 읽는다.
+        if (!recovered && !current?.medicine.name && box.x1 - box.x0 > h * 4) {
+          const candidates = [];
+          let gap = 0;
+          for (let x = box.x0; x < box.x1; x++) {
+            let ink = 0;
+            for (let y = box.y0; y < box.y1; y++)
+              if (pixels.data[(y * pixels.width + x) * 4 + 1] < 135) ink++;
+            if (ink < 2) gap++;
+            else {
+              const rest = box.x1 - x;
+              if (gap >= h * 0.07 && rest > h * 1.5 && rest < h * 3.5)
+                candidates.push(Math.round(x - gap / 2));
+              gap = 0;
+            }
+          }
+          candidates.sort(
+            (a, b) =>
+              Math.abs(box.x1 - a - 2.5 * h) - Math.abs(box.x1 - b - 2.5 * h),
+          );
+          for (const end of candidates.slice(0, 2)) {
+            for (const scale of [1.5, 2]) {
+              const read = await single(
+                box.x0 - 5,
+                box.y0 - 3,
+                end,
+                box.y1 + 3,
+                scale,
+              );
+              const line = {
+                ...box,
+                text: read.map((c) => c.text).join(''),
+                confidence: Math.min(...read.map((c) => c.confidence)),
+                words: read.flatMap((c) => c.words ?? [c]),
+              };
+              let next = photoRows([line], column)[0];
+              const capsule = capsuleCandidate(line);
+              if (!next?.medicine.name && capsule)
+                next = { line, medicine: { name: capsule.name, strength: '' } };
+              if (!next?.medicine.name || next.medicine.strength) continue;
+              const name = next.medicine.name;
+              if (seen.has(name)) {
+                const restored = complete.get(name) ?? next;
+                if (current) {
+                  current.line = restored.line;
+                  current.medicine = restored.medicine;
+                } else rows.push(restored);
+                recovered = true;
+                break;
+              }
+              seen.add(name);
+            }
+            if (recovered) break;
+          }
         }
       }
       rows.sort((a, b) => a.line.y0 - b.line.y0);
@@ -703,7 +798,6 @@ export async function readPrescriptionPhoto(
         }
       const values = initialValues;
       for (const [i, item] of results.entries()) {
-        if (!item.name) continue;
         const [dose, count, days] = values[i];
         if (dose) item.dose = dose + (item.name.match(/(정|캡슐)$/)?.[1] ?? '');
         if (count) item.frequency = Number(count);

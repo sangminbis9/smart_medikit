@@ -279,15 +279,17 @@ export function verifiedStrength(
 // 복구가 끝난 최종 이름으로 메모를 생성하고 추정한 단위를 표시한다.
 export function photoNotes(items: PhotoMedicine[]) {
   return items
-    .flatMap(function directions(item) {
-      if (!item.name.trim()) return [];
+    .flatMap(function directions(item, index) {
+      if (!item.name.trim() && !item.dose && !item.frequency && !item.days)
+        return [];
+      const title = item.name.trim() || index + 1 + '번째 약 이름 확인 필요';
       const info = [
         item.frequency ? '하루 ' + item.frequency + '회' : '횟수 확인 필요',
         item.days ? item.days + '일분' : '일수 확인 필요',
         item.inferredStrength &&
           '함량 단위 추정(' + item.strength + ') · 원본 확인 필요',
       ].filter(Boolean);
-      return [item.name + ' · ' + info.join(' · ')];
+      return [title + ' · ' + info.join(' · ')];
     })
     .join('\n');
 }

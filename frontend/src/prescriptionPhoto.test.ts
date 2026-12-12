@@ -1,6 +1,11 @@
 import { printedRows, missingGuide } from './photoGrid';
 import { confirmedSchedule, guideCell } from './photoDirections';
-import { doseTable, tableValues } from './photoTable';
+import {
+  capsuleCandidate,
+  numericRowStarts,
+  doseTable,
+  tableValues,
+} from './photoTable';
 import { photoNotes } from './prescriptionPhoto';
 import {
   verifiedStrength,
@@ -396,5 +401,41 @@ describe('OCR이 행을 반환하지 않은 경우', function absentRows() {
       { ...line('투약량 횟수 일수 종', 200, 10), x1: 600 },
     ]);
     expect(table?.edges[3]).toBeLessThan(580);
+  });
+});
+
+// 세 번째 제품명이 빠져도 아래 행이 위로 이동하지 않게 한다.
+describe('숫자 열에서 약품 행 복구', function missingName() {
+  it('같은 행 두 열의 숫자를 요구하고 총투와 중복은 제외한다', function anchors() {
+    const cells = [
+      line('1', 200, 100),
+      line('3', 300, 101),
+      line('3', 400, 103),
+      line('1', 200, 160),
+      line('9', 500, 160),
+      line('1', 200, 160),
+    ];
+    expect(numericRowStarts(cells, [200, 300, 400, 500], 60, 30)).toEqual([
+      100,
+    ]);
+  });
+  it('마지막 제형 글자만 오독한 경우 약 이름 후보를 복원한다', function capsule() {
+    const sample = {
+      ...line('가상캡숄', 100, 80),
+      words: [...'가상캡숄'].map((text, i) => ({
+        text,
+        confidence: i === 3 ? 0 : 93,
+      })),
+    };
+    expect(capsuleCandidate(sample)?.name).toBe('가상캡슐');
+    sample.words[1].confidence = 10;
+    expect(capsuleCandidate(sample)).toBeUndefined();
+  });
+  it('이름을 확인하지 못하면 해당 행의 숫자와 메모를 남긴다', function keep() {
+    expect(
+      photoNotes([
+        { name: '', strength: '', dose: '1', frequency: 3, days: 3 },
+      ]),
+    ).toBe('1번째 약 이름 확인 필요 · 하루 3회 · 3일분');
   });
 });

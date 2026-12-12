@@ -94,3 +94,49 @@ export function tableValues(
     });
   });
 }
+
+// 이름 OCR이 실패해도 두 개 이상의 숫자 열이 일치하는 행은 보존한다.
+export function numericRowStarts(
+  cells: PhotoLine[],
+  edges: number[],
+  top: number,
+  h: number,
+) {
+  const groups: { start: number; columns: Set<number> }[] = [];
+  const ordered = cells
+    .filter(
+      (c) =>
+        c.y0 >= top &&
+        c.y0 < top + 45 * h &&
+        /^\d+(?:\.\d+)?$/.test(c.text.trim()),
+    )
+    .sort((a, b) => a.y0 - b.y0);
+  for (const c of ordered) {
+    const col = edges.findIndex((edge) => (c.x0 + c.x1) / 2 < edge) - 1;
+    if (col < 0 || col >= 3) continue;
+    let group = groups.at(-1);
+    if (!group || c.y0 - group.start > h * 0.42) {
+      group = { start: c.y0, columns: new Set<number>() };
+      groups.push(group);
+    }
+    group.columns.add(col);
+  }
+  return groups.filter((g) => g.columns.size >= 2).map((g) => g.start);
+}
+
+// 약 이름 본문과 '캡'이 선명할 때 마지막 제형 한 글자의 오독만 별도로 대조한다.
+export function capsuleCandidate(line: PhotoLine) {
+  const compact = line.text.normalize('NFKC').replace(/\s/g, '');
+  const match = compact.match(
+    /^([가-힣][가-힣A-Za-z0-9-]{1,59}캡)[슐슬술숄줄즐](\d.*)?$/,
+  );
+  if (!match || !line.words?.length) return;
+  let prefix = '';
+  for (const word of line.words) {
+    if (word.confidence < 65) return;
+    prefix += word.text.normalize('NFKC').replace(/\s/g, '');
+    if (prefix === match[1])
+      return { name: prefix + '슐', suffix: match[2] ?? '' };
+    if (!match[1].startsWith(prefix)) return;
+  }
+}

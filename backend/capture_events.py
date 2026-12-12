@@ -437,6 +437,37 @@ def lambda_handler(event, context):
 
 
 # 사용자 확인 대기인 촬영만 원문·사진 없이 복약 화면에 전달한다.
+def estimated_product(store, event_id, closed):
+    if not closed or not closed.get("package_image_key") or not closed.get("session_id"):
+        return None
+    raw = store.inventory.get_item(
+        Key={"pk": f"RECOGNITION#{event_id}", "sk": "META"}, ConsistentRead=True
+    ).get("Item", {})
+    source = raw.get("source") or {}
+    candidate = raw.get("estimated_product") or {}
+    code, name = candidate.get("product_code"), candidate.get("name")
+    if (
+        raw.get("processing_status") != "REVIEW_REQUIRED"
+        or source.get("key") != closed["package_image_key"]
+        or source.get("session_id") != closed["session_id"]
+        or candidate.get("status") != "ESTIMATED"
+        or not isinstance(code, str)
+        or not re.fullmatch(r"[0-9]{9}", code)
+        or not isinstance(name, str)
+        or not 1 <= len(name.strip()) <= 1024
+    ):
+        return None
+    return {
+        "status": "ESTIMATED",
+        "productCode": code,
+        "name": name,
+        "manufacturer": candidate.get("manufacturer"),
+        "dosageForm": candidate.get("dosage_form"),
+        "strength": candidate.get("strength"),
+    }
+
+
+# 확인 대기 이벤트에 같은 촬영의 공식 추정 후보를 선택적으로 붙인다.
 def list_reviews(store, box):
     result = []
     for item in store.records(box, "CAPTURE#"):
@@ -448,15 +479,18 @@ def list_reviews(store, box):
             or item.get("OCR_REQUESTED")
             or {}
         )
-        result.append(
-            {
-                "eventId": item["sk"].removeprefix("CAPTURE#"),
-                "occurredAt": stage.get("captured_at")
-                or stage.get("occurred_at")
-                or item.get("received_at"),
-                "reason": item.get("review_reason", "MOVEMENT_UNCERTAIN"),
-            }
-        )
+        event_id = item["sk"].removeprefix("CAPTURE#")
+        entry = {
+            "eventId": event_id,
+            "occurredAt": stage.get("captured_at")
+            or stage.get("occurred_at")
+            or item.get("received_at"),
+            "reason": item.get("review_reason", "MOVEMENT_UNCERTAIN"),
+        }
+        candidate = estimated_product(store, event_id, item.get("SESSION_CLOSED"))
+        if candidate:
+            entry["estimatedProduct"] = candidate
+        result.append(entry)
     return result
 
 

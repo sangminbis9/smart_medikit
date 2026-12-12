@@ -340,6 +340,25 @@ def test_review_view_has_no_photo():
     assert set(list_reviews(store, "test")[0]) == {"eventId", "occurredAt", "reason"}
 
 
+# 같은 세션의 추정 품목만 웹에 전달하며 원래 재고에는 반영하지 않는다.
+def test_review_view_matches_estimate_to_closed_session():
+    store, record, _ = store_fixture()
+    closed = {"package_image_key": "ocr-input/session/package.jpg", "session_id": "session"}
+    record.update(sk="CAPTURE#e2", SESSION_CLOSED=closed, processing_status="REVIEW_REQUIRED")
+    store.records.return_value = [record]
+    raw = {
+        "processing_status": "REVIEW_REQUIRED",
+        "source": {"key": closed["package_image_key"], "session_id": "session"},
+        "estimated_product": {"status": "ESTIMATED", "product_code": "200000001", "name": "일반약"},
+    }
+    store.inventory.get_item.return_value = {"Item": raw}
+    result = list_reviews(store, "test")[0]["estimatedProduct"]
+    assert (result["status"], result["productCode"]) == ("ESTIMATED", "200000001")
+    raw["source"]["session_id"] = "other"
+    assert "estimatedProduct" not in list_reviews(store, "test")[0]
+    store.client.transact_write_items.assert_not_called()
+
+
 # 실제 저장할 3D 좌표가 mm와 Decimal 계약을 따르는지 검사한다.
 def test_geometry_reaches_inventory():
     _store, record, medicine = store_fixture()

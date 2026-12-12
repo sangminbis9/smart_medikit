@@ -1,0 +1,230 @@
+"""엄격 대조가 보류된 단일 포장에서 확인할 공식 품목 한 건을 찾는다."""
+
+import re
+
+from .hybrid_matching import _brand_and_form, _maker, _plausible, _rows
+from .image_ocr import box_overlap
+from .mfds import ApiError
+from .package_evidence import official_package_fields
+from .product_index import get_index, partial_queries, permit_candidate, product_row, score
+from .recognition import (
+    FORMS,
+    NAME_MODIFIERS,
+    RecognitionError,
+    canonical_brand,
+    name_fields,
+    normalize_name,
+)
+
+ESTIMATABLE = {
+    "PRODUCT_NOT_FOUND",
+    "NO_PRODUCT_NAME",
+    "LOW_OCR_CONFIDENCE",
+    "AMBIGUOUS_PRODUCT",
+    "TOO_MANY_SEARCH_QUERIES",
+    "API_RESULT_LIMIT",
+}
+
+
+# 제목의 실제 관측 영역이 겹치는지 검사해 동일 제목의 다른 판독을 비교한다.
+def same_title(left, right):
+    for a in left["parts"]:
+        for b in right["parts"]:
+            overlap, a_area, b_area = box_overlap(a, b)
+            if overlap >= 0.5 * min(a_area, b_area):
+                return True
+    return False
+
+
+# 같은 영역에서 분리 판독한 플러스·큐 등의 표시와 다른 제품은 후보에서 제외한다.
+def variant_conflict(hypothesis, others, target):
+    observed = hypothesis["name"]
+    for other in others:
+        if other["score"] < 0.75 or not same_title(hypothesis, other):
+            continue
+        text = other["name"]
+        if text.startswith(observed) and len(text) > len(observed):
+            suffix = text[len(observed) :]
+            if suffix in NAME_MODIFIERS and suffix not in target:
+                return True
+        if text in NAME_MODIFIERS and text in observed and text not in target:
+            return True
+    # 결합된 관측 이름 자체에 있는 변형 표지도 유사도만으로 버리지 않는다.
+    return any(observed.endswith(word) and not target.endswith(word) for word in NAME_MODIFIERS)
+
+
+# 분리된 다른 공식 제목이 명확할 때는 단일 제품을 제안하지 않는다.
+def separate_product(hypothesis, others, code, rows):
+    for other in others:
+        if (
+            other["score"] < 0.85
+            or same_title(hypothesis, other)
+            or other["name"] == hypothesis["name"]
+            or not (other["form"] or other["strengths"])
+        ):
+            continue
+        if any(
+            other_code != code and score(other["name"], row["ITEM_NAME"]) == 1
+            for other_code, row in rows.items()
+        ):
+            return True
+    return False
+
+
+# 품목명에서 확인 가능한 제형·함량 충돌을 제외하고 제조사는 순위에 반영한다.
+def attribute_points(hypothesis, fields):
+    _, form = _brand_and_form(hypothesis, canonical_brand(fields["name"]))
+    strength, actual = hypothesis["strengths"], fields["strengths"]
+    if (
+        (form and fields["form"] and form != fields["form"])
+        or (strength and actual and strength != actual)
+        or any(
+            fields["form"] and not fields["form"].endswith(unit)
+            for _, unit in hypothesis["quantities"]
+            if unit in FORMS
+        )
+    ):
+        return None
+    points = 0.055 * bool(form and form == fields["form"])
+    points += 0.06 * bool(strength and strength == actual)
+    if hypothesis["manufacturer"] and fields["manufacturer"]:
+        points += (
+            0.045
+            if _maker(hypothesis["manufacturer"]) == _maker(fields["manufacturer"])
+            else -0.045
+        )
+    return points
+
+
+# 제품명에 성분 괄호가 있어도 후보의 제형·함량은 허가명 본문 기준으로 비교한다.
+def candidate_fields(row):
+    fields = official_package_fields(row)
+    if fields is None:
+        full_name = normalize_name(row["ITEM_NAME"])
+        # 제품명 본문의 첫 괄호 뒤는 허가명의 부기이며 추정 점수에 사용하지 않는다.
+        name = full_name.split("(", 1)[0]
+        if not name:
+            return None
+        fields = name_fields(name)
+        fields["manufacturer"] = row.get("ENTP_NAME")
+    return fields
+
+
+# 기존 식약처 검색 결과, 공식 색인, 관측 문자열의 부분 검색을 활용한다.
+def candidate_rows(review, hypotheses):
+    rows = _rows(review.matcher)
+    index = get_index()
+    queries = list(dict.fromkeys(h["name"] for h in hypotheses))[:6]
+    for name in queries:
+        rows.extend(index.search(name, limit=20))
+    terms = [term for name in queries for term in (name, *partial_queries(name))]
+    for term in dict.fromkeys(terms):
+        if review.extra >= 6 or len(review.matcher.search_cache) >= 32:
+            break
+        if term in review.matcher.search_cache or not re.fullmatch(
+            r"[가-힣a-z][가-힣a-z0-9-]{1,31}", term
+        ):
+            continue
+        try:
+            rows.extend(review.search(term))
+        except RecognitionError as error:
+            if error.code not in {"API_RESULT_LIMIT", "TOO_MANY_SEARCH_QUERIES"}:
+                raise
+    return rows
+
+
+# 취하·취소·수출전용 품목은 조회 경로에 관계없이 제외한다.
+def domestic_permit(row):
+    return (
+        permit_candidate(row)
+        and not re.search(r"취하|취소", str(row.get("CANCEL_CODE_NAME", "")))
+        and not re.search(r"수출용|수출전용", str(row.get("ITEM_NAME", "")))
+    )
+
+
+# 이름 점수가 충분한 후보를 속성으로 재정렬하고 현재 공식 상세에서 품목을 확인한다.
+def estimate_package(review, lines, error, context=None):
+    if error.code not in ESTIMATABLE or (error.retryable and error.code != "API_RESULT_LIMIT"):
+        return None
+    if context and context.get_remaining_time_in_millis() <= 33000:
+        return None
+    hypotheses = [h for h in review.hypotheses(lines) if _plausible(h) and len(h["name"]) >= 2]
+    if not hypotheses or len(hypotheses) > 128 or any(h["conflicts"] for h in hypotheses):
+        return None
+    try:
+        rows = candidate_rows(review, hypotheses)
+    except RecognitionError:
+        return None
+    unique, conflicting = {}, set()
+    for row in rows:
+        if not domestic_permit(row):
+            continue
+        try:
+            item = product_row(row)
+        except ValueError:
+            continue
+        code = item["ITEM_SEQ"]
+        if unique.setdefault(code, item) != item:
+            conflicting.add(code)
+    ranked = []
+    for code, row in unique.items():
+        fields = candidate_fields(row)
+        if code in conflicting or not fields:
+            continue
+        for h in hypotheses:
+            similarity = score(h["name"], row["ITEM_NAME"])
+            if similarity < (0.73 if len(h["name"]) <= 2 else 0.64):
+                continue
+            points = attribute_points(h, fields)
+            if (
+                points is None
+                or variant_conflict(h, hypotheses, fields["name"])
+                or any(
+                    same_title(h, other)
+                    and other["score"] >= 0.8
+                    and attribute_points(other, fields) is None
+                    for other in hypotheses
+                )
+            ):
+                continue
+            ranked.append((similarity + points + 0.05 * float(h["score"]), similarity, code, h))
+    checked = set()
+    for _, _, code, h in sorted(ranked, key=ranking_key):
+        if code in checked:
+            continue
+        if len(checked) >= 5 or (context and context.get_remaining_time_in_millis() <= 33000):
+            break
+        if separate_product(h, hypotheses, code, unique):
+            continue
+        checked.add(code)
+        try:
+            detail = review.matcher.api.details(code)
+        except ApiError as failure:
+            if failure.code == "API_PRODUCT_CODE_MISMATCH" and not failure.retryable:
+                continue
+            break
+        if not domestic_permit(detail):
+            continue
+        try:
+            current = product_row(detail)
+        except ValueError:
+            continue
+        if current["ITEM_SEQ"] != code or current["ITEM_NAME"] != unique[code]["ITEM_NAME"]:
+            continue
+        fields = candidate_fields(detail)
+        if not fields or attribute_points(h, fields) is None:
+            continue
+        return {
+            "status": "ESTIMATED",
+            "product_code": code,
+            "name": current["ITEM_NAME"],
+            "manufacturer": current["ENTP_NAME"] or None,
+            "dosage_form": fields["form"],
+            "strength": next(iter(fields["strengths"])) if len(fields["strengths"]) == 1 else None,
+        }
+    return None
+
+
+# 같은 점수는 이름 유사도와 품목코드 순으로 항상 동일하게 정렬한다.
+def ranking_key(entry):
+    return (-entry[0], -entry[1], entry[2])

@@ -25,6 +25,27 @@ export const activitySchema = z
   .object({
     pending: z.array(eventSchema).max(1000),
     history: z.array(eventSchema).max(1000),
+    reviews: z
+      .array(
+        z
+          .object({
+            eventId,
+            occurredAt: z.iso.datetime({ offset: true }).nullish(),
+            estimatedProduct: z
+              .object({
+                status: z.literal('ESTIMATED'),
+                productCode: z.string().regex(/^[0-9]{9}$/),
+                name: z.string().trim().min(1).max(1024),
+                manufacturer: z.string().nullish(),
+                dosageForm: z.string().nullish(),
+                strength: z.string().nullish(),
+              })
+              .optional(),
+          })
+          .nullable()
+          .catch(null),
+      )
+      .optional(),
   })
   .superRefine(function validateActivity(data, context) {
     const ids = new Set<string>();

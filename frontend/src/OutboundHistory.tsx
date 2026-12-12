@@ -65,6 +65,13 @@ export default function OutboundHistory({
   const selected = new URLSearchParams(location.search).get('out_event') || '';
   const selectedId = eventId.safeParse(selected).success ? selected : '';
   const baseUrl = activityUrl();
+  const estimates = (data?.reviews ?? []).flatMap(
+    function extractEstimate(review) {
+      return review?.estimatedProduct
+        ? [{ ...review, product: review.estimatedProduct }]
+        : [];
+    },
+  );
 
   // 이전 요청을 취소하고 정상적인 서버 응답만 목록으로 교체한다.
   const reload = useCallback(
@@ -282,6 +289,45 @@ export default function OutboundHistory({
       )}
       {status === 'ready' && data && (
         <>
+          {estimates.length > 0 && (
+            <>
+              <h3>촬영한 약품 확인 필요</h3>
+              <ul className="outbound-list">
+                {estimates.map(function showEstimate({
+                  eventId: id,
+                  occurredAt,
+                  product,
+                }) {
+                  return (
+                    <li key={id} className="outbound-card">
+                      <div>
+                        <Badge tone="amber">추정 · 확인 필요</Badge>
+                        <strong>{product.name}</strong>
+                        <p>
+                          {[
+                            product.manufacturer,
+                            product.dosageForm,
+                            product.strength,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </p>
+                        {occurredAt && <p>{formatTime(occurredAt)}</p>}
+                        <p>실제 포장과 대조해 주세요. 재고 반영 전입니다.</p>
+                        <a
+                          href={`https://nedrug.mfds.go.kr/pbp/CCBBB01/getItemDetail?itemSeq=${product.productCode}`}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          식약처 품목 정보
+                        </a>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
+          )}
           {selectedId &&
             ![...data.pending, ...data.history].some(function same(item) {
               return item.eventId === selectedId;

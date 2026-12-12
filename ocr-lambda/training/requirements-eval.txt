@@ -1,0 +1,7 @@
+# 운영 버전과 맞춘 Windows CPU 평가용 가상환경이다.
+paddlepaddle==3.2.2
+paddleocr==3.3.2
+paddlex[ocr-core]==3.3.0
+numpy==1.26.4
+opencv-contrib-python==4.10.0.84
+psutil==7.2.2

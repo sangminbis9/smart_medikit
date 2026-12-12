@@ -1,0 +1,16 @@
+# 운영과 같은 CPU paddlepaddle==3.2.2 또는 CUDA용 paddlepaddle-gpu==3.2.2를 별도로 설치한다.
+numpy==1.26.4
+PyYAML==6.0.2
+opencv-python-headless==4.11.0.86
+albumentations==1.4.3
+scikit-image==0.26.0
+scipy==1.17.1
+shapely==2.2.0
+pyclipper==1.4.0
+lmdb==3.0.0
+RapidFuzz==3.14.7
+pillow==13.0.0
+requests==2.34.2
+tqdm==4.70.1
+packaging==26.4
+six==1.17.0

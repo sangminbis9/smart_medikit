@@ -1,5 +1,11 @@
 # OCR Lambda
 
+## AI-Hub 633 미세조정과 배포 검증
+
+[훈련·평가·복구 절차](training/README.md)에 AI-Hub 633 실제 의약품 표본의 분할, 검출·인식 미세조정, 실물 비교와 운영 반영 조건을 정리했다. 2026-12-12의 CPU 시험은 운영 배포와 분리했다. 합성 시험은 호환성 점검 용도로만 이용했다.
+
+운영 Lambda는 Python 3.12 x86_64 ZIP이다. 소스 ZIP의 `lambda_function.py`는 S3 런타임 ZIP의 해시를 검증한 뒤 `/tmp/medikit-ocr/models/{det,rec}`를 사용한다. 운영 ZIP에만 있는 `VerifiedPackageReader`와 `PackageReview`는 저장소 기본 판독기와 다르다. 운영 비교는 고정한 함수 ZIP을 사용한다. 전체 저장소 코드를 운영판에 덮어쓰지 않는다.
+
 ## Pi 포장 하이브리드 식별 (2026-12-12)
 
 이 절은 아래 이전판 기록보다 우선한다. **기존 Pi 이벤트와 저장 계약은 유지하고, Gemini 보조 판독은 기본적으로 끈다.** Lambda 코드 배포와 외부 전송 활성화는 별도 단계다.

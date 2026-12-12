@@ -51,6 +51,14 @@ secrets/
 *.pt
 *.pth
 *.ckpt
+*.pdparams
+*.pdopt
+*.pdiparams
+*.pdmodel
+*.pdstates
+*.states
+ocr-lambda/training/*.zip
+ocr-lambda/training/*.tar*
 *.tflite
 *.safetensors
 Raspberry_Pi/*.ts

@@ -14,6 +14,7 @@ def stack_geometry(movement, packages, previous):
     bounds = movement.get('candidate', {}).get('box')
     if not isinstance(geometry, dict) or not bounds or len(bounds) != 4:
         return movement
+    bounds = [float(v) for v in bounds]
     dimensions = geometry.get('dimensions', {})
     width, height = float(dimensions.get('width', 305)), float(dimensions.get('height', 190))
     level = 0.0
@@ -21,12 +22,19 @@ def stack_geometry(movement, packages, previous):
         old = package.get('visual_box')
         if package == previous or package.get('state') != 'STORED' or not old or len(old) != 4:
             continue
-        overlap = min(bounds[2], old[2]) > max(bounds[0], old[0]) and min(bounds[3], old[3]) > max(bounds[1], old[1])
-        if overlap:
+        old = [float(v) for v in old]
+        overlap_width = max(0, min(bounds[2], old[2]) - max(bounds[0], old[0]))
+        overlap_height = max(0, min(bounds[3], old[3]) - max(bounds[1], old[1]))
+        smaller_area = min((bounds[2] - bounds[0]) * (bounds[3] - bounds[1]),
+                           (old[2] - old[0]) * (old[3] - old[1]))
+        # 근소한 경계 겹침은 적층 증거로 사용하지 않는다.
+        if smaller_area > 0 and overlap_width * overlap_height / smaller_area >= .25:
             ratio = {'SMALL': .23, 'MEDIUM': .3, 'LARGE': .4}.get(package.get('size_class'), .3)
             floor = float((package.get('position') or {}).get('z_estimated', 0))
             level = max(level, floor + min(height * .24, width * ratio * .23))
     position = {**geometry.get('position', {}), 'z_estimated': Decimal(str(round(min(level, height * .7), 2)))}
+    if level:
+        position['certainty'] = 'UNCERTAIN'
     return {**movement, 'geometry': {**geometry, 'position': position}}
 
 

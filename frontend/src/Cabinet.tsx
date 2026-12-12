@@ -215,14 +215,23 @@ export default function Cabinet({
         const w = width * ratio;
         const d = depth * ratio * 0.95;
         const h = Math.min(height * 0.24, w * 0.23);
-        const x = position.x * scale - width / 2;
-        const z = position.y * scale - depth / 2;
+        // 상자 중심을 크기만큼 안쪽으로 제한해 벽 밖으로 그리지 않는다.
+        const x = THREE.MathUtils.clamp(
+          position.x * scale - width / 2,
+          -width / 2 + w / 2,
+          width / 2 - w / 2,
+        );
+        const z = THREE.MathUtils.clamp(
+          position.y * scale - depth / 2,
+          -depth / 2 + d / 2,
+          depth / 2 - d / 2,
+        );
         const mesh = addBox(
           w,
           h,
           d,
           x,
-          position.z_estimated * scale + h / 2 + 0.015,
+          Math.min(position.z_estimated * scale, height - h) + h / 2 + 0.015,
           z,
           item.base_color,
         );

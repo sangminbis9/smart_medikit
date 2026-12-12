@@ -8,16 +8,23 @@ type ProductDocument = NonNullable<
 // 원문의 텍스트와 표를 받은 순서 그대로 안전한 React 요소로 표시한다.
 function DocumentBlocks({
   blocks,
+  section,
 }: {
   blocks: NonNullable<ProductDocument['dosage']>;
+  section: 'dosage' | 'precautions' | 'indications';
 }) {
   return (
     <div className="product-document">
       {blocks.map(
         // 텍스트는 HTML로 해석하지 않고 표는 셀 병합을 유지한다.
         function block(item, index) {
-          if (item.type === 'text')
-            return <p key={index}>{formatProductText(item.text)}</p>;
+          if (item.type === 'text') {
+            const text =
+              index === 0
+                ? formatSectionText(item.text, section)
+                : formatProductText(item.text);
+            return text ? <p key={index}>{text}</p> : null;
+          }
           const first = item.rows[0]?.cells;
           const second = item.rows[1]?.cells;
           // 원문이 공식이라고 명시하고 등호·2행 병합이 확인된 경우에만 분수로 표시한다.
@@ -178,10 +185,21 @@ export function formatProductText(value: string | null | undefined) {
 
 // 제목과 중복되는 첫 줄만 제거하고 용량·계산식·표의 순서는 유지한다.
 export function formatDosageText(value: string | null | undefined) {
-  return formatProductText(value).replace(
-    /^(?:용법\s*[·ㆍ]?\s*용량|용법\s*및\s*용량)\s*\n/,
-    '',
-  );
+  return formatSectionText(value, 'dosage');
+}
+
+// 화면 항목명과 같은 원문의 첫 제목만 제거한다.
+export function formatSectionText(
+  value: string | null | undefined,
+  section: 'dosage' | 'precautions' | 'indications',
+) {
+  const headings = {
+    dosage: /^(?:용법\s*[·ㆍ]?\s*용량|용법\s*및\s*용량)\s*(?:\n|$)/,
+    precautions:
+      /^(?:사용\s*상의?\s*주의\s*사항|사용\s*시\s*주의\s*사항)\s*(?:\n|$)/,
+    indications: /^(?:효능\s*[·ㆍ]?\s*효과|효능\s*및\s*효과)\s*(?:\n|$)/,
+  };
+  return formatProductText(value).replace(headings[section], '');
 }
 
 // 저장된 제품 문구와 출처를 표시하고 없는 사용법이나 용량은 만들지 않는다.
@@ -221,7 +239,7 @@ export default function MedicineUsage({
           <dt>용법·용량</dt>
           <dd>
             {dosageBlocks ? (
-              <DocumentBlocks blocks={dosageBlocks} />
+              <DocumentBlocks blocks={dosageBlocks} section="dosage" />
             ) : (
               formatDosageText(info?.dosage) || '허가된 용법·용량 확인 필요'
             )}
@@ -236,9 +254,12 @@ export default function MedicineUsage({
           <dt>사용 시 주의사항</dt>
           <dd>
             {info?.documents?.precautions ? (
-              <DocumentBlocks blocks={info.documents.precautions} />
+              <DocumentBlocks
+                blocks={info.documents.precautions}
+                section="precautions"
+              />
             ) : (
-              formatProductText(info?.precautions) ||
+              formatSectionText(info?.precautions, 'precautions') ||
               '사용 시 주의사항 확인 필요'
             )}
             {info?.documents_incomplete?.includes('precautions') && (
@@ -250,9 +271,13 @@ export default function MedicineUsage({
           <dt>주요 효능·효과</dt>
           <dd>
             {info?.documents?.indications ? (
-              <DocumentBlocks blocks={info.documents.indications} />
+              <DocumentBlocks
+                blocks={info.documents.indications}
+                section="indications"
+              />
             ) : (
-              formatProductText(info?.indications) || '효능·효과 확인 필요'
+              formatSectionText(info?.indications, 'indications') ||
+              '효능·효과 확인 필요'
             )}
             {info?.documents_incomplete?.includes('indications') && (
               <SourceStructureNotice code={medicine.product_code} />

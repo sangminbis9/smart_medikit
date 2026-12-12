@@ -92,6 +92,7 @@ const medicineSchema = z.object({
 });
 
 export const packageSchema = z.object({
+  detected_pack_quantity: count,
   identity_certainty: z.literal('CANDIDATE').nullable().optional(),
   first_registration_pending: z.boolean().optional(),
   disposal_certainty: z.literal('ESTIMATED').nullable().optional(),

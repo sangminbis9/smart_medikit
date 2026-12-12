@@ -304,6 +304,17 @@ class ReadApiTests(unittest.TestCase):
         for value in (True, -1, Decimal("1.5"), Decimal("NaN"), "7"):
             self.assertIsNone(read_api.clean_number(value, integer=True))
 
+    # 촬영 수량은 빈 재고에만 전달하고 저장된 수량은 다시 덮어쓰지 않는다.
+    def test_detected_pack_quantity(self):
+        medicine = {**product(), "form": "TABLET"}
+        item = {**package(), "mfds_pack_quantity": Decimal("3"),
+                "inventory": {"stock_enabled": True, "initial_qty": None, "estimated_qty": None}}
+        view = read_api.read_inventory(FakeTable([{"Items": [medicine, item]}]), "test-box")["packages"][0]
+        self.assertEqual(view["detected_pack_quantity"], 3)
+        item["inventory"]["estimated_qty"] = 2
+        view = read_api.read_inventory(FakeTable([{"Items": [medicine, item]}]), "test-box")["packages"][0]
+        self.assertIsNone(view["detected_pack_quantity"])
+
     # 보관 상태 변경은 그대로 반영하고 실제 데이터가 사라졌을 때 가짜 항목을 남기지 않는다.
     def test_state_change_and_empty_inventory(self):
         for state in ("REGISTERED", "STORED", "OUT", "DEPLETED", "DISPOSED"):

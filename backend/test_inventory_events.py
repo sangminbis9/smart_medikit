@@ -2,7 +2,19 @@
 
 from datetime import datetime, timedelta, timezone
 
-from inventory_events import disposal_due, transition
+from inventory_events import disposal_due, stack_geometry, transition
+
+
+# 경계가 조금 겹친 경우와 실제로 넓게 겹친 적층 후보를 구별한다.
+def test_stack_requires_substantial_overlap():
+    old = {'state': 'STORED', 'visual_box': [0.1, 0.1, 0.5, 0.5], 'size_class': 'MEDIUM',
+           'position': {'z_estimated': 0}}
+    base = {'geometry': {'position': {'certainty': 'ESTIMATED'}, 'dimensions': {'width': 305, 'height': 190}},
+            'candidate': {'box': [0.48, 0.1, 0.88, 0.5]}}
+    assert stack_geometry(base, [old], None)['geometry']['position']['z_estimated'] == 0
+    base['candidate']['box'] = [0.2, 0.2, 0.6, 0.6]
+    stacked = stack_geometry(base, [old], None)['geometry']['position']
+    assert stacked['z_estimated'] > 0 and stacked['certainty'] == 'UNCERTAIN'
 
 
 # 서로 연결된 합성 식별·이동 결과를 만든다.

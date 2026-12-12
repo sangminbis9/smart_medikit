@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import type { Medkit } from './useMedkit';
 import { Dialog } from './ui';
@@ -16,6 +16,16 @@ export default function InitialPackage({ kit }: { kit: Medkit }) {
   const [count, setCount] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  // 포장별 촬영 수량이 바뀔 때만 초기 입력값을 채운다.
+  useEffect(
+    function loadDetectedQuantity() {
+      setCondition('NEW');
+      setCount(
+        item?.detected_pack_quantity ? String(item.detected_pack_quantity) : '',
+      );
+    },
+    [id, item?.detected_pack_quantity],
+  );
   // 제품 팝업만 닫고 나머지 검색 조건은 유지한다.
   function close() {
     if (!saving) {
@@ -45,8 +55,7 @@ export default function InitialPackage({ kit }: { kit: Medkit }) {
             condition,
             actualExpiry: condition === 'USED' && expiry ? expiry : null,
             remainingQty:
-              item.inventory?.stock_enabled &&
-              count !== ''
+              item.inventory?.stock_enabled && count !== ''
                 ? Number(count)
                 : null,
           }),
@@ -83,7 +92,11 @@ export default function InitialPackage({ kit }: { kit: Medkit }) {
               disabled={saving}
               onChange={function change(event) {
                 setCondition(event.target.value);
-                setCount('');
+                setCount(
+                  event.target.value === 'NEW' && item.detected_pack_quantity
+                    ? String(item.detected_pack_quantity)
+                    : '',
+                );
               }}
             >
               <option value="NEW">새것</option>
@@ -105,26 +118,27 @@ export default function InitialPackage({ kit }: { kit: Medkit }) {
               </label>
             </>
           )}
-          {item.inventory?.stock_enabled && (condition === 'USED' || item.inventory.estimated_qty == null) && (
-            <label>
-              {condition === 'NEW' ? '전체 수량' : '잔여 수량'}{' '}
-              <input
-                type="number"
-                min={condition === 'NEW' ? '1' : '0'}
-                max="1000000"
-                step="1"
-                value={count}
-                disabled={saving}
-                onChange={
-                  // 수량 보완 입력을 서버 저장 전까지 폼에 유지한다.
-                  function changeCount(event) {
-                    setCount(event.target.value);
+          {item.inventory?.stock_enabled &&
+            (condition === 'USED' || item.inventory.estimated_qty == null) && (
+              <label>
+                {condition === 'NEW' ? '전체 수량' : '잔여 수량'}{' '}
+                <input
+                  type="number"
+                  min={condition === 'NEW' ? '1' : '0'}
+                  max="1000000"
+                  step="1"
+                  value={count}
+                  disabled={saving}
+                  onChange={
+                    // 수량 보완 입력을 서버 저장 전까지 폼에 유지한다.
+                    function changeCount(event) {
+                      setCount(event.target.value);
+                    }
                   }
-                }
-              />{' '}
-              알
-            </label>
-          )}
+                />{' '}
+                알
+              </label>
+            )}
           {error && <p role="alert">{error}</p>}
           <button className="primary-button" disabled={saving || kit.demo}>
             {saving ? '저장 중…' : '기본 정보 확인'}

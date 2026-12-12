@@ -14,7 +14,11 @@ import {
 } from './data';
 import { makeDemo } from './demo';
 import { readSettings } from './settings';
-import { formatDosageText, formatProductText } from './MedicineUsage';
+import {
+  formatDosageText,
+  formatProductText,
+  formatSectionText,
+} from './MedicineUsage';
 
 // 사용정보의 빈 XML 서식을 제거하면서 내용과 표의 구분을 보존한다.
 describe('제품 사용정보 표시', function productText() {
@@ -37,6 +41,19 @@ describe('제품 사용정보 표시', function productText() {
     expect(formatDosageText('용법용량\n구분\t용량\n정상\t1회')).toBe(
       '구분\t용량\n정상\t1회',
     );
+  });
+  // 독립된 첫 제목만 생략하고 본문의 같은 단어는 보존한다.
+  it('사용정보 항목의 중복 제목을 제거한다', function headings() {
+    expect(
+      formatSectionText('사용상의주의사항\n1. 복용 전 확인', 'precautions'),
+    ).toBe('1. 복용 전 확인');
+    expect(formatSectionText('효능효과\n소화불량', 'indications')).toBe(
+      '소화불량',
+    );
+    expect(
+      formatSectionText('사용상의주의사항을 확인하세요.', 'precautions'),
+    ).toBe('사용상의주의사항을 확인하세요.');
+    expect(formatSectionText('사용상의주의사항', 'precautions')).toBe('');
   });
   // 화면 제목만 바꾸며 비어 있는 이름은 원본을 유지한다.
   it('이름 끝의 괄호 정보를 화면에서 숨긴다', function names() {

@@ -10,7 +10,7 @@ import {
 } from './data';
 import { careCategories } from './careGuides';
 import { findCategoryMedicines } from './careMatching';
-import { formatDosageText } from './MedicineUsage';
+import { formatProductText } from './MedicineUsage';
 import { settings } from './settings';
 import type { Medkit } from './useMedkit';
 import { Badge, EmptyState, Icon } from './ui';
@@ -446,8 +446,8 @@ function PackageCard({
         <Badge>{expiryLabel(item)}</Badge>
       </div>
       {item.medicines.map(
-        // 포장에 연결된 제품별 사용정보를 처방 지시와 구분해 표시한다.
-        function dosage(medicine) {
+        // 포장에 연결된 제품별 효능·효과를 표시한다.
+        function indications(medicine) {
           return (
             <div
               className="product-dosage package-dosage"
@@ -457,26 +457,25 @@ function PackageCard({
                 {item.medicines.length > 1
                   ? `${displayMedicineName(medicine.name)} · `
                   : ''}
-                제품 용법·용량
+                제품 효능·효과
               </b>
               {item.kind === 'PRESCRIPTION' && (
                 <span>처방 지시를 따르세요.</span>
               )}
               <span className="dosage-preview">
-                {formatDosageText(medicine.product_info?.dosage) ||
-                  '용법·용량 정보 확인 필요'}
-              </span>
-              <span className="dosage-more">
-                전체 내용은 약품 상세에서 확인
+                {formatProductText(medicine.product_info?.indications) ||
+                  '효능·효과 정보 확인 필요'}
               </span>
             </div>
           );
         },
       )}
-      <div className="card-note">
-        <Icon name="memo" />
-        <p>{item.note || '확인 필요  포장에 적힌 정보를 확인해주세요.'}</p>
-      </div>
+      {item.note && (
+        <div className="card-note">
+          <Icon name="memo" />
+          <p>{item.note}</p>
+        </div>
+      )}
     </article>
   );
 }

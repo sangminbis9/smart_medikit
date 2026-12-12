@@ -1,4 +1,5 @@
-export type PhotoMedicine = { name: string; strength: string };
+import { readDirections, type Directions } from './photoDirections';
+export type PhotoMedicine = Directions & { name: string; strength: string };
 
 export const medicationOcrModelPath = '/medication-ocr/v1';
 
@@ -70,6 +71,7 @@ export function photoNameColumn(lines: PhotoLine[]) {
 export function extractPhotoMedicines(
   lines: PhotoLine[],
   column = photoNameColumn(lines),
+  source = lines,
 ): PhotoMedicine[] {
   if (!column) return [];
   const { left, top, right, height } = column;
@@ -121,7 +123,21 @@ export function extractPhotoMedicines(
           return group.length > best.length ? group : best;
         }, [])
       : sorted;
-  return selected.map(function readMedicine(entry) {
-    return entry.medicine;
+  const directions = readDirections(
+    source,
+    selected.map(function position(entry) {
+      return entry.line;
+    }),
+    top,
+    height,
+  );
+  return selected.map(function readMedicine(entry, i) {
+    if (!entry.medicine.name) return entry.medicine;
+    const result = { ...entry.medicine, ...directions[i] };
+    // 숫자만 있는 표에서는 약품명에 명시된 정·캡슐만 단위로 붙인다.
+    const form = result.name.match(/(정|캡슐)$/)?.[1];
+    if (form && result.dose && /^\d+(?:\.\d+)?$/.test(result.dose))
+      result.dose += form;
+    return result;
   });
 }

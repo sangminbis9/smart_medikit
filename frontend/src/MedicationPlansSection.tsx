@@ -253,8 +253,23 @@ export default function MedicationPlans({
     setPhotoDraft(true);
     setEditing({
       ...createMedicationPlan(),
+      notes: items
+        .flatMap(function directions(item) {
+          const info = [
+            item.frequency && '하루 ' + item.frequency + '회',
+            item.days && item.days + '일분',
+          ].filter(Boolean);
+          return info.length ? [item.name + ' · ' + info.join(' · ')] : [];
+        })
+        .join('\n'),
       medicines: items.map(function draftMedicine(item) {
-        return { ...item, id: crypto.randomUUID(), dose: '', timing: null };
+        return {
+          name: item.name,
+          strength: item.strength,
+          id: crypto.randomUUID(),
+          dose: item.dose ?? '',
+          timing: null,
+        };
       }),
     });
   }

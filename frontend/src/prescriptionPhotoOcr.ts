@@ -16,7 +16,13 @@ function splitLine(line: Line): PhotoLine[] {
   let segment: PhotoLine | undefined;
   const gap = Math.max(8, (line.bbox.y1 - line.bbox.y0) * 1.05);
   for (const word of line.words) {
-    if (!segment || word.bbox.x0 - segment.x1 > gap) {
+    // 서로 다른 숫자 칸은 간격이 좁아도 원래 열 좌표를 유지한다.
+    const adjacentNumbers =
+      segment &&
+      /^\d+(?:\.\d+)?$/.test(segment.text) &&
+      /^\d+(?:\.\d+)?$/.test(word.text) &&
+      word.bbox.x0 - segment.x1 > gap * 0.45;
+    if (!segment || adjacentNumbers || word.bbox.x0 - segment.x1 > gap) {
       segment = {
         text: word.text,
         confidence: word.confidence,
@@ -131,7 +137,7 @@ export async function readPrescriptionPhoto(
           };
         },
       );
-      const refined = extractPhotoMedicines(retry, column);
+      const refined = extractPhotoMedicines(retry, column, lines);
       // 누락한 행을 복구했을 때만 열 판독 결과를 사용한다.
       function recognizedCount(items: typeof initial) {
         return items.filter(function hasName(item) {

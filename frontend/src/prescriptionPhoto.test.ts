@@ -79,3 +79,87 @@ describe('약봉투 사진의 약품명 읽기', function prescriptionPhoto() {
     expect(extractPhotoMedicines([line('가상성명정', 90, 20)])).toEqual([]);
   });
 });
+
+// 약품명과 지시가 서로 다른 위치에 있는 합성 표를 검사한다.
+describe('복약안내 열', function directions() {
+  const header = line('약품명', 100, 20);
+  const name = line('가상정10mg', 90, 90);
+  // 붙여 쓴 문구와 분리된 문구를 약별로 대조한다.
+  it('기울어진 표의 소수, 캡슐과 보관온도를 구별한다', function phrases() {
+    expect(
+      extractPhotoMedicines([
+        header,
+        name,
+        line('효능 안내', 300, 85),
+        line('1정씩2회3일분', 600, 68),
+        line('실온(1~30°C)보관', 600, 99),
+        line('가상비정', 90, 165),
+        line('0.5정씩', 600, 151),
+        line('3회 3일분', 700, 151),
+        line('가상캡슐', 90, 235),
+        line('1캡슐씩3회3일분 실온(1~30℃)', 600, 223),
+      ]),
+    ).toMatchObject([
+      { dose: '1정', frequency: 2, days: 3 },
+      { dose: '0.5정', frequency: 3, days: 3 },
+      { dose: '1캡슐', frequency: 3, days: 3 },
+    ]);
+  });
+  // 제목과 숫자를 열의 중심으로 연결한다.
+  it.each(['일수', '일분'])(
+    '%s 열의 행별 숫자를 읽는다',
+    function columns(label) {
+      expect(
+        extractPhotoMedicines([
+          header,
+          line('투약량', 300, 20),
+          line('횟수', 450, 20),
+          line(label, 600, 20),
+          name,
+          line('1', 300, 90),
+          line('2', 450, 90),
+          line('3', 600, 90),
+          line('가상비정', 90, 150),
+          line('5', 600, 150),
+        ]),
+      ).toEqual([
+        {
+          name: '가상정',
+          strength: '10mg',
+          dose: '1정',
+          frequency: 2,
+          days: 3,
+        },
+        { name: '가상비정', strength: '', days: 5 },
+      ]);
+    },
+  );
+  // 재인식한 이름과 원본 숫자 열을 연결한다.
+  it('제목 없는 숫자 세 칸과 한 셀을 읽는다', function triple() {
+    for (const cells of [
+      [line('1 2 3', 300, 90)],
+      [line('1', 300, 90), line('2', 450, 90), line('3', 600, 90)],
+    ]) {
+      expect(
+        extractPhotoMedicines([header, name], undefined, [header, ...cells])[0],
+      ).toMatchObject({ dose: '1정', frequency: 2, days: 3 });
+    }
+  });
+  // 온도 숫자는 제목 아래 있어도 제외한다.
+  it('보관 조건과 분리된 온도 조각을 버린다', function storage() {
+    for (const cells of [
+      [line('실온 보관 1~30도', 500, 90)],
+      [
+        line('실온', 400, 90),
+        line('1', 500, 90),
+        line('~', 600, 90),
+        line('30', 700, 90),
+        line('℃', 800, 90),
+      ],
+    ]) {
+      expect(
+        extractPhotoMedicines([header, name, line('일수', 500, 20), ...cells]),
+      ).toEqual([{ name: '가상정', strength: '10mg' }]);
+    }
+  });
+});

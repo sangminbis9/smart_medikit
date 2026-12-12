@@ -57,9 +57,9 @@ test('케어 검색 → 상세 → 목록 복귀와 32개 가이드', async func
     page.getByRole('heading', { name: '마른기침', exact: true }),
   ).toBeVisible();
   await expect(page.locator('.care-medicine-heading')).toHaveCount(0);
-  await expect(page.locator('.care-health-notice')).toContainText(
-    '의료 전문가의 검토를 받지 않은',
-  );
+  await expect(
+    page.locator('.care-health-notice, .care-urgent, .care-side-note'),
+  ).toHaveCount(0);
   await expect(page.locator('.care-product')).toHaveCount(0);
   await page.screenshot({
     path: join(tmpdir(), `medikit-care-detail-${testInfo.project.name}.png`),
@@ -79,7 +79,9 @@ test('케어 검색 → 상세 → 목록 복귀와 32개 가이드', async func
       page.getByRole('heading', { name: guide.name, exact: true }),
     ).toBeVisible();
     await expect(page.locator('.care-step')).toHaveCount(guide.steps.length);
-    await expect(page.locator('.care-health-notice')).toHaveText(guide.notice);
+    await expect(
+      page.locator('.care-health-notice, .care-urgent, .care-side-note'),
+    ).toHaveCount(0);
     await expect(page.locator('.care-warnings li')).toHaveCount(
       guide.warningSigns.length,
     );

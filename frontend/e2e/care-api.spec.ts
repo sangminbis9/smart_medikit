@@ -157,9 +157,9 @@ test('검토 상태를 복용 추천으로 표시하지 않는다', async functi
   await expect(
     page.locator('.care-medicine-heading, .care-product'),
   ).toHaveCount(0);
-  await expect(page.locator('.care-health-notice')).toContainText(
-    '의료 전문가의 검토를 받지 않은',
-  );
+  await expect(
+    page.locator('.care-health-notice, .care-urgent, .care-side-note'),
+  ).toHaveCount(0);
 });
 
 // 새 포장·반출 상태가 자동 재조회로 홈과 케어에 함께 반영되는지 확인한다.

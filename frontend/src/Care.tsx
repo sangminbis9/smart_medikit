@@ -217,16 +217,6 @@ export function CareDetail({ kit }: { kit: Medkit }) {
         </h1>
         <p>{guide.description}</p>
       </header>
-      {guide.urgentNotice && (
-        <div className="care-urgent">
-          <strong>즉시 진료가 필요한 신호</strong>
-          <p>{guide.urgentNotice}</p>
-        </div>
-      )}
-      <div className="care-health-notice">
-        <Icon name="info" />
-        <p>{guide.notice}</p>
-      </div>
       <CareMedicines kit={kit} guide={guide} />
       <div className="care-detail-grid">
         <section aria-labelledby="care-steps-title">
@@ -256,21 +246,6 @@ export function CareDetail({ kit }: { kit: Medkit }) {
             )}
           </ol>
         </section>
-        <aside className="care-side-note">
-          <Icon name="info" />
-          <h2>안내를 확인하기 전에</h2>
-          <p>
-            일반 건강정보를 살펴보는 시연 화면이며 의료 전문가의 검토를 받지
-            않았어요.
-          </p>
-          <p>
-            진단이나 치료·복용 결정을 대신하지 않아요. 증상이나 약 사용은 의사
-            또는 약사와 상담하세요.
-          </p>
-          <Link className="text-button" to="/">
-            보관함 살펴보기 →
-          </Link>
-        </aside>
       </div>
       <section className="care-warnings" aria-labelledby="care-warning-title">
         <h2 id="care-warning-title">이럴 때는 진료가 필요해요</h2>

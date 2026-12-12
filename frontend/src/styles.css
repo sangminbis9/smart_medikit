@@ -160,35 +160,6 @@
 .care-detail-heading h1 {
   margin-top: 14px;
 }
-.care-urgent {
-  padding: 18px 22px;
-  border-radius: 16px;
-  background: #fff1ed;
-  border: 1px solid #f0d7cf;
-  color: #903c32;
-  margin-top: 24px;
-  font-size: 14px;
-  line-height: 1.8;
-}
-.care-health-notice {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  background: white;
-  border: 1px solid #dfe6e0;
-  border-radius: 16px;
-  padding: 18px 22px;
-  margin: 16px 0 32px;
-  font-size: 13px;
-  color: #63736c;
-  line-height: 1.8;
-}
-.care-detail-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 260px;
-  gap: 28px;
-  align-items: start;
-}
 .care-section-heading {
   display: flex;
   align-items: center;
@@ -305,23 +276,6 @@
   margin-top: 12px;
   font-size: 12px;
   min-height: 38px;
-}
-.care-side-note {
-  background: white;
-  border: 1px solid #dfe6e0;
-  border-radius: 20px;
-  padding: 24px;
-  display: grid;
-  gap: 16px;
-}
-.care-side-note p {
-  font-size: 13px;
-  line-height: 1.85;
-  color: #63736c;
-}
-.care-side-note .care-data-notice {
-  padding-top: 16px;
-  border-top: 1px solid #dfe6e0;
 }
 .care-inventory {
   margin: 24px 0;
@@ -646,11 +600,6 @@
 .medicine-usage-fields .usage-precautions dt {
   color: #965b24;
 }
-@media (max-width: 1000px) {
-  .care-detail-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
 @media (max-width: 767px) {
   .care-page {
     padding-bottom: 24px;
@@ -696,10 +645,6 @@
   }
   .care-product {
     flex-wrap: wrap;
-  }
-  .care-health-notice,
-  .care-urgent {
-    padding: 16px;
   }
 }
 

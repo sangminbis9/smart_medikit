@@ -37,9 +37,10 @@ def run_camera_check(config, samples, *, preview=None):
         camera.start()
         LOGGER.info(
             "Pi 카메라 검사: 포장을 보여주세요. 미리보기 선명도 기준 %.1f, YOLOE 신뢰도 기준 %.0f%%. "
-            "사진과 전송 큐는 만들지 않습니다.",
+            "입력 크기 %d. 사진과 전송 큐는 만들지 않습니다.",
             limits.min_sharpness,
             settings["confidence"] * 100,
+            settings["image_size"],
         )
         for index in count(1):
             frame = camera.read()

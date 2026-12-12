@@ -86,6 +86,8 @@ def parse_args(argv=None):
     camera_check.add_argument(
         "--samples", type=int, help="검사할 프레임 수 (기본 20, --preview에서는 Ctrl+C까지)"
     )
+    camera_check.add_argument("--confidence", type=float, help="이번 검사에만 적용할 탐지 신뢰도")
+    camera_check.add_argument("--image-size", type=int, choices=(320, 480, 640), help="이번 검사에만 적용할 추론 크기")
     webcam = commands.add_parser("webcam", help="PC 웹캠에서 실시간 포장 후보만 표시")
     webcam.add_argument("--camera", type=int, default=0, help="웹캠 번호")
     webcam.add_argument(
@@ -106,6 +108,8 @@ def parse_args(argv=None):
     video.add_argument("--report", type=Path, help="촬영 상태 변화와 처리시간 보고서")
     args = parser.parse_args(argv)
     if args.command == "camera-check":
+        if args.confidence is not None and not 0 < args.confidence <= 1:
+            parser.error("신뢰도는 0 초과 1 이하이어야 합니다.")
         if args.samples is not None and args.samples < 1:
             parser.error("--samples는 1 이상이어야 합니다.")
         if args.samples is None and not args.preview:
@@ -435,6 +439,11 @@ def main(argv=None):
         if args.command == "camera-check":
             from .webcam import run_camera_check
 
+            # 탐색용 임시 설정만 변경해 실제 촬영의 오탐 기준을 바꾸지 않는다.
+            if args.confidence is not None:
+                config["detector"]["confidence"] = args.confidence
+            if args.image_size is not None:
+                config["detector"]["image_size"] = args.image_size
             configure_camera_logging()
             return run_camera_check(config, args.samples, preview=preview)
         if args.command == "run" and args.local_test:

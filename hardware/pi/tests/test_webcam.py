@@ -150,6 +150,10 @@ def test_camera_check_preview_sample_limits():
     assert parse_args(["camera-check"]).samples == 20
     assert parse_args(["camera-check", "--preview"]).samples is None
     assert parse_args(["camera-check", "--preview", "--samples", "2"]).samples == 2
+    args = parse_args(["camera-check", "--confidence", "0.15", "--image-size", "480"])
+    assert args.confidence == 0.15 and args.image_size == 480
+    with pytest.raises(SystemExit):
+        parse_args(["camera-check", "--confidence", "0"])
     with pytest.raises(SystemExit):
         parse_args(["camera-check", "--preview", "--samples", "0"])
 

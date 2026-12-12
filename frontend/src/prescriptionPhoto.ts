@@ -10,6 +10,7 @@ export type PhotoLine = {
   y0: number;
   x1: number;
   y1: number;
+  band?: number;
   words?: { text: string; confidence: number }[];
 };
 
@@ -67,17 +68,41 @@ export function photoNameColumn(lines: PhotoLine[]) {
   };
 }
 
+// 색·형태·성상을 설명하는 행은 제형으로 끝나도 제품명이 아니다.
+const appearance =
+  /(?:흰색|백색|미백색|유백색|황색|분홍색|갈색|청색|적색|주황색|녹색|보라색|회색|무색|노란색|노랑색|빨간색|파란색|연두색|주홍색|흑색|검은색|하얀색|색상의|불투명|투명한|원형|타원형|장방형|삼각형|사각형|모양의|성상|필름코팅된|내용물이든|경질캡슐제)/;
+
+// 한 글자가 따로 분리된 경우 같은 높이의 바로 옆 한글 조각만 합친다.
+function joinPrefix(line: PhotoLine, lines: PhotoLine[], left: number) {
+  const h = line.y1 - line.y0;
+  const prefix = lines.filter(function adjacent(prev) {
+    return (
+      prev.x0 >= left - h &&
+      prev.x1 <= line.x0 &&
+      line.x0 - prev.x1 < h * 0.65 &&
+      prev.band === line.band &&
+      Math.abs(prev.y0 - line.y0) < h * 0.4 &&
+      prev.confidence >= 65 &&
+      /^[가-힣]$/.test(prev.text.trim())
+    );
+  });
+  if (prefix.length !== 1) return line;
+  return {
+    ...line,
+    text: prefix[0].text.trim() + line.text,
+    x0: prefix[0].x0,
+    words: [prefix[0], ...(line.words ?? [line])],
+  };
+}
+
 // 찾은 약품명 열에서 약 이름과 온전한 함량만 기존 등록 형식으로 가져온다.
-export function extractPhotoMedicines(
-  lines: PhotoLine[],
-  column = photoNameColumn(lines),
-  source = lines,
-): PhotoMedicine[] {
+export function photoRows(lines: PhotoLine[], column = photoNameColumn(lines)) {
   if (!column) return [];
   const { left, top, right, height } = column;
   const candidates: { line: PhotoLine; medicine: PhotoMedicine }[] = [];
-  for (const line of lines) {
-    if (line.y0 < top || line.x0 < left || line.x0 >= right) continue;
+  for (const raw of lines) {
+    const line = joinPrefix(raw, lines, left);
+    if (line.y0 < top || raw.x0 < left || line.x0 >= right) continue;
     const text = line.text
       .normalize('NFKC')
       .trim()
@@ -85,6 +110,7 @@ export function extractPhotoMedicines(
     // 제형 뒤 숫자와 기호만 함량으로 해석하고 안내 문장에는 약 이름을 붙이지 않는다.
     const nameLabel = text.split(/(?:\[|（|\()/, 1)[0];
     const compact = nameLabel.replace(/\s+/g, '');
+    if (appearance.test(compact)) continue;
     const name = compact.match(medicineStart)?.[1];
     if (!name || !/[가-힣]/.test(name)) continue;
     const rest = compact.slice(name.length);
@@ -99,7 +125,13 @@ export function extractPhotoMedicines(
         : {
             name: name.replace(/캡슬$/, '캡슐'),
             strength:
-              rest === strength && line.confidence >= 65 ? strength : '',
+              (rest === strength ||
+                (strength &&
+                  nameLabel.replace(/\s+$/, '').split(/\s+/)[0] ===
+                    name + strength)) &&
+              line.confidence >= 65
+                ? strength
+                : '',
           };
     candidates.push({ line, medicine });
   }
@@ -123,6 +155,84 @@ export function extractPhotoMedicines(
           return group.length > best.length ? group : best;
         }, [])
       : sorted;
+  return selected;
+}
+
+// 재판독에서 실제로 읽힌 접두 글자만 복원하며 제품명 사전으로 추측하지 않는다.
+export function reconcileRows(
+  initial: ReturnType<typeof photoRows>,
+  retry: ReturnType<typeof photoRows>,
+  height: number,
+) {
+  const merged = initial.slice();
+  for (const next of retry) {
+    if (!next.medicine.name) continue;
+    const idx = merged.findIndex(function same(row) {
+      return (
+        row.line.band === next.line.band &&
+        Math.abs(row.line.y0 - next.line.y0) < height * 0.75
+      );
+    });
+    if (idx < 0) {
+      if (
+        !merged.some(function occupied(row) {
+          return (
+            row.line.band !== undefined && row.line.band === next.line.band
+          );
+        })
+      )
+        merged.push(next);
+      continue;
+    }
+    const old = merged[idx];
+    const a = old.medicine.name,
+      b = next.medicine.name;
+    const recovered =
+      b.length === a.length + 1 &&
+      b.endsWith(a) &&
+      next.line.x0 < old.line.x0 - height * 0.25 &&
+      next.line.x0 >= old.line.x0 - height * 1.6;
+    if (
+      !a ||
+      recovered ||
+      (a === b && !old.medicine.strength && next.medicine.strength)
+    ) {
+      merged[idx] = {
+        line: next.line,
+        medicine: {
+          name: b,
+          strength: next.medicine.strength || old.medicine.strength,
+        },
+      };
+    }
+  }
+  return merged.sort(function order(a, b) {
+    return a.line.y0 - b.line.y0;
+  });
+}
+
+// 약품명과 복약 안내를 같은 행으로 연결한다.
+export function extractPhotoMedicines(
+  lines: PhotoLine[],
+  column = photoNameColumn(lines),
+  source = lines,
+): PhotoMedicine[] {
+  if (!column) return [];
+  return fillDirections(
+    photoRows(lines, column),
+    source,
+    column.top,
+    column.height,
+  );
+}
+
+// 복용 지시의 단위가 생략된 경우 명시된 제형만 사용한다.
+export function fillDirections(
+  selected: ReturnType<typeof photoRows>,
+  source: PhotoLine[],
+  top: number,
+  height: number,
+): PhotoMedicine[] {
   const directions = readDirections(
     source,
     selected.map(function position(entry) {

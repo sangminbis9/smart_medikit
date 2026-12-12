@@ -1,8 +1,11 @@
+import { tableRules, alignCells } from './photoGrid';
 import { createWorker, OEM, PSM, type Line } from 'tesseract.js';
 import workerPath from 'tesseract.js/dist/worker.min.js?url';
 import corePath from 'tesseract.js-core/tesseract-core-lstm.wasm.js?url';
 import {
-  extractPhotoMedicines,
+  fillDirections,
+  photoRows,
+  reconcileRows,
   medicationOcrModelPath,
   photoNameColumn,
   type PhotoLine,
@@ -115,44 +118,133 @@ export async function readPrescriptionPhoto(
     const lines = await recognize(canvas, PSM.SPARSE_TEXT);
     const column = photoNameColumn(lines);
     if (!column) return [];
-    const initial = extractPhotoMedicines(lines, column);
-    const width = Math.min(column.right, canvas.width) - column.left;
-    const height = canvas.height - column.top;
-    if (width < 24 || height < 24) return initial;
-    const section = document.createElement('canvas');
-    section.width = width;
-    section.height = height;
-    const context = section.getContext('2d');
-    if (!context) return initial;
-    context.drawImage(canvas, -column.left, -column.top);
-    try {
-      const retry = (await recognize(section, PSM.SINGLE_BLOCK)).map(
-        function mapColumn(line) {
-          return {
-            ...line,
-            x0: line.x0 + column.left,
-            x1: line.x1 + column.left,
-            y0: line.y0 + column.top,
-            y1: line.y1 + column.top,
-          };
-        },
-      );
-      const refined = extractPhotoMedicines(retry, column, lines);
-      // 누락한 행을 복구했을 때만 열 판독 결과를 사용한다.
-      function recognizedCount(items: typeof initial) {
-        return items.filter(function hasName(item) {
-          return item.name !== '';
-        }).length;
+    const { left, top, height: h } = column;
+    const pixels = canvas
+      .getContext('2d')
+      ?.getImageData(0, 0, canvas.width, canvas.height);
+    const rules = pixels
+      ? tableRules(pixels.data, canvas.width, canvas.height, left, top, h)
+      : [];
+    const aligned = alignCells(lines, rules, left);
+    const initial = photoRows(aligned, column);
+    const bottom = Math.min(
+      canvas.height,
+      Math.max(
+        top + 6 * h,
+        ...initial.map(function end(r) {
+          return r.line.y1 + 4 * h;
+        }),
+      ),
+    );
+    // 재판독한 영역의 좌표를 원본에 복원한 뒤 같은 경계선 보정을 적용한다.
+    async function reread(
+      x: number,
+      right: number,
+      mode: PSM,
+      limit = canvas.height,
+    ) {
+      const x0 = Math.max(0, Math.floor(x)),
+        y0 = Math.max(0, Math.floor(top - h * 0.5));
+      const width = Math.min(right, canvas.width) - x0,
+        height = limit - y0;
+      if (width < 24 || height < 24) return [];
+      const scale = Math.min(1.7, 2600 / Math.max(width, height));
+      const section = document.createElement('canvas');
+      section.width = Math.ceil(width * scale);
+      section.height = Math.ceil(height * scale);
+      try {
+        const context = section.getContext('2d');
+        if (!context) return [];
+        context.imageSmoothingQuality = 'high';
+        context.drawImage(
+          canvas,
+          x0,
+          y0,
+          width,
+          height,
+          0,
+          0,
+          section.width,
+          section.height,
+        );
+        const result = await recognize(section, mode);
+        return alignCells(
+          result.map(function restore(line) {
+            return {
+              ...line,
+              x0: x0 + (line.x0 * width) / section.width,
+              x1: x0 + (line.x1 * width) / section.width,
+              y0: y0 + (line.y0 * height) / section.height,
+              y1: y0 + (line.y1 * height) / section.height,
+            };
+          }),
+          rules,
+          left,
+        );
+      } finally {
+        section.width = 0;
+        section.height = 0;
       }
-      const extraNames = recognizedCount(refined) - recognizedCount(initial);
-      return extraNames > 0 ||
-        (extraNames === 0 && refined.length > initial.length)
-        ? refined
-        : initial;
-    } finally {
-      section.width = 0;
-      section.height = 0;
     }
+    // 표 왼쪽으로 밀린 첫 음절과 오른쪽 함량을 함께 포함한다.
+    const padded = { ...column, left: Math.max(0, left - h * 1.5) };
+    const retry = await reread(padded.left, column.right + h, PSM.SINGLE_BLOCK);
+    const rows = reconcileRows(initial, photoRows(retry, padded), h);
+    const first = fillDirections(rows, aligned, top, h);
+    if (
+      !first.some(function missing(item) {
+        return item.name && (!item.dose || !item.frequency || !item.days);
+      })
+    )
+      return first;
+    // 제목과 이미 인식된 지시의 위치를 이용해 복약 안내만 확대한다.
+    const hints = aligned.filter(function guide(c) {
+      return (
+        c.x0 > column.right &&
+        /복약안내|투약량|횟수|일수|일분|씩/.test(c.text.replace(/\s/g, ''))
+      );
+    });
+    const start = Math.max(
+      column.right - h,
+      Math.min(
+        canvas.width * 0.58,
+        ...hints.map(function edge(c) {
+          return c.x0 - h;
+        }),
+      ),
+    );
+    const limit = Math.min(
+      canvas.height,
+      Math.max(
+        bottom,
+        ...rows.map(function end(r) {
+          return r.line.y1 + 3 * h;
+        }),
+      ),
+    );
+    const extra = await reread(start, canvas.width, PSM.SPARSE_TEXT, limit);
+    const second = fillDirections(
+      rows,
+      [
+        ...aligned.filter(function keepHeader(c) {
+          return c.y0 < top;
+        }),
+        ...extra,
+      ],
+      top,
+      h,
+    );
+    return first.map(function complete(item, i) {
+      const other = second[i];
+      if (!other.dose || !other.frequency || !other.days) return item;
+      if (
+        (item.dose && item.dose !== other.dose) ||
+        (item.frequency && item.frequency !== other.frequency) ||
+        (item.days && item.days !== other.days)
+      )
+        return { name: item.name, strength: item.strength };
+      return other;
+    });
   } finally {
     signal.removeEventListener('abort', abort);
     canvas.width = 0;

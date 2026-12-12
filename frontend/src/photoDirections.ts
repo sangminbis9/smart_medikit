@@ -48,6 +48,7 @@ export function readDirections(
     let best = -1,
       distance = Infinity;
     for (const [i, row] of rows.entries()) {
+      if (c.band !== row.band) continue;
       if (c.x0 <= row.x0 || c.x0 < row.x1) continue;
       const delta = Math.abs(y(c) - y(row));
       if (

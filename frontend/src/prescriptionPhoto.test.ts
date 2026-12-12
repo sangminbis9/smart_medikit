@@ -1,3 +1,10 @@
+import {
+  fillDirections,
+  photoRows,
+  photoNameColumn,
+  reconcileRows,
+} from './prescriptionPhoto';
+import { alignCells, tableRules } from './photoGrid';
 import { describe, expect, it } from 'vitest';
 import { extractPhotoMedicines, type PhotoLine } from './prescriptionPhoto';
 
@@ -161,5 +168,70 @@ describe('복약안내 열', function directions() {
         extractPhotoMedicines([header, name, line('일수', 500, 20), ...cells]),
       ).toEqual([{ name: '가상정', strength: '10mg' }]);
     }
+  });
+});
+
+// 누락과 분리, 외형 설명 및 기울어진 행을 서로 구분한다.
+describe('약품 표 재판독', function retryTable() {
+  const header = line('약품명', 140, 20);
+  const column = photoNameColumn([header])!;
+  it('외형 설명을 제거하고 별도 인식한 첫 글자를 결합한다', function split() {
+    expect(
+      extractPhotoMedicines([
+        header,
+        { ...line('가', 85, 90), x1: 104 },
+        line('상캡슐200mg', 109, 90),
+        line('흰색 원형의 필름코팅정', 90, 117),
+        line('타원형의 필름코팅정', 90, 149),
+      ]),
+    ).toEqual([{ name: '가상캡슐', strength: '200mg' }]);
+  });
+  it('약 개수가 같아도 왼쪽에서 복구한 한 글자를 채운다', function recover() {
+    const a = photoRows([line('상약캡슐200mg', 112, 90)], column);
+    const b = photoRows([line('가상약캡슐200mg', 91, 91)], column);
+    expect(reconcileRows(a, b, 20)[0].medicine.name).toBe('가상약캡슐');
+    expect(reconcileRows(a, [], 20)[0].medicine.name).toBe('상약캡슐');
+  });
+  it('기울어진 경계선을 기준으로 같은 행에만 복용량을 연결한다', function skew() {
+    const data = new Uint8ClampedArray(800 * 200 * 4).fill(255);
+    for (let x = 0; x < 800; x++) {
+      const y = Math.round(125 - x * 0.06);
+      data.fill(0, (y * 800 + x) * 4, (y * 800 + x + 1) * 4);
+    }
+    const rules = tableRules(data, 800, 200, 0, 40, 20);
+    expect(rules).toHaveLength(1);
+    const cells = alignCells(
+      [
+        line('가상정', 90, 90),
+        line('1정씩2회3일분', 670, 55),
+        line('2정씩4회7일분', 670, 92),
+      ],
+      rules,
+      0,
+    );
+    expect(extractPhotoMedicines(cells, column)[0]).toMatchObject({
+      dose: '1정',
+      frequency: 2,
+      days: 3,
+    });
+  });
+  // 두 번째 판독에서 이름과 우측 열이 동시에 복구될 때의 연결을 확인한다.
+  it('첫 음절 복구 후 같은 행의 재판독 지시만 붙인다', function combined() {
+    const initial = photoRows([line('상약캡슐200mg', 112, 90)], column);
+    const retry = photoRows([line('가상약캡슐200mg', 91, 91)], column);
+    const rows = reconcileRows(initial, retry, 20);
+    const guide = [
+      line('1캡슐씩3회3일분', 500, 90),
+      line('실온(1~30℃)보관', 500, 115),
+    ];
+    expect(fillDirections(rows, guide, 40, 20)).toEqual([
+      {
+        name: '가상약캡슐',
+        strength: '200mg',
+        dose: '1캡슐',
+        frequency: 3,
+        days: 3,
+      },
+    ]);
   });
 });

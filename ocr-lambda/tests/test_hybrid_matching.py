@@ -7,6 +7,11 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from test_package_retry import package_photo, sloped_line
+from test_pipeline import dependencies, event
+from test_recognition import line, product
+
+from backend import gemini_vision, hybrid_matching
 from backend.diagnostics import Diagnostics
 from backend.image_ocr import read_image
 from backend.lambda_function import process_records
@@ -14,16 +19,12 @@ from backend.pi_package import PackageReader
 from backend.recognition import RecognitionError
 from backend.storage import validate_result
 from evaluate_packages import CatalogReplay
-from test_package_retry import package_photo, sloped_line
-from test_pipeline import dependencies, event
-from test_recognition import line, product
-
-from backend import gemini_vision, hybrid_matching
 
 
 # 실제 외부 모델 요청에 도달하지 않도록 시험용 어댑터를 명시적으로 주입한다.
 @pytest.fixture(autouse=True)
 def offline(monkeypatch):
+    monkeypatch.delenv("OCR_GEMINI_PACKAGE_MODE", raising=False)
     monkeypatch.delenv("OCR_MFDS_INDEX_PATH", raising=False)
     monkeypatch.setenv("OCR_GEMINI_POLICY", "off")
     monkeypatch.setattr(gemini_vision, "_generate", Mock(side_effect=AssertionError))

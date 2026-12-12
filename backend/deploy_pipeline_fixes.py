@@ -12,6 +12,7 @@ REGION = "ap-northeast-2"
 OCR_HASH = "84fc7cd0cc7848293a9d7223583bec82b5fda275044b136fb626bd5ff4e0a7db"
 OCR_RECOGNITION_HASH = "bf9e33c045da0afd3e08fbfaeadc66cc2ce8c445a004e7090becfe891ff47aa7"
 VERIFIED_OCR_ZIP_HASH = "ce252246cb071fc17b2eabdd77b8f2633c73f6c37c8f9a70d4d4b18fb5298e4a"
+GEMINI_OCR_ZIP_HASH = "e762b63963da711a6643809b7d0f29c8854c7f474182b61d97c0ae53c46bd817"
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_OCR_MODULES = (
     "diagnostics", "image_ocr", "mfds", "pi_package", "recognition", "package_matching",
@@ -124,18 +125,65 @@ def replace_files(original, replacements, *, remove=()):
     return result.getvalue()
 
 
-# 별도 운영판의 교정·저장 로직을 유지하고 검토한 ZIP의 판독기 연결 한 줄만 바꾼다.
+# 검토한 운영판에서 첫 전체 프레임과 마지막 보류 처리 위치만 보완한다.
+def _patch_verified_package(source):
+    prediction = b"            fresh = self._predict(image, box, package=True, scale_factor=scale, refined=index == 3)"
+    original = b"        return review.recover_verified(data, lines, error, context)"
+    if (
+        source.splitlines().count(prediction) != 1
+        or source.count(prediction) != 1
+        or b"supplement_title_regions" in source
+        or source.splitlines().count(original) != 1
+        or source.count(b"review.recover_verified(") != 1
+        or b"review_unresolved" in source
+    ):
+        raise ValueError("UNREVIEWED_OCR_VERSION")
+    supplement = """
+            if index == 0:
+                # 첫 전체 프레임에서만 같은 인식기로 빠진 상표 영역을 보완한다.
+                from .gemini_vision import supplement_title_regions
+
+                fresh = supplement_title_regions(self, image, fresh, min_score)"""
+    source = source.replace(prediction, prediction + supplement.encode("utf-8"))
+    replacement = """        try:
+            return review.recover_verified(data, lines, error, context)
+        except RecognitionError as failure:
+            # 검색 한도와 보류 판정을 유지하고 추가 비교 결과로 등록하지 않는다.
+            from .gemini_vision import review_unresolved
+
+            review_unresolved(review, data, context, failure)
+            raise"""
+    return source.replace(original, replacement.encode("utf-8"))
+
+
+# 별도 운영판의 교정·저장 로직을 보존하고 이전 공급자에서 전환할 때만 매처 연결을 바꾼다.
 def _verified_vision_files(original, archive):
-    if hashlib.sha256(original).hexdigest() != VERIFIED_OCR_ZIP_HASH:
+    digest = hashlib.sha256(original).hexdigest()
+    if digest not in {VERIFIED_OCR_ZIP_HASH, GEMINI_OCR_ZIP_HASH}:
+        raise ValueError("UNREVIEWED_OCR_VERSION")
+    current = digest == GEMINI_OCR_ZIP_HASH
+    provider = b"gemini_vision" if current else b"bedrock_vision"
+    entry = "backend/verified_package.py"
+    if entry not in archive.namelist() or "backend/hybrid_matching.py" not in archive.namelist():
         raise ValueError("UNREVIEWED_OCR_VERSION")
     matcher = archive.read("backend/hybrid_matching.py")
-    previous = b"from .bedrock_vision import review_package, vision_policy"
-    if matcher.splitlines().count(previous) != 1 or matcher.count(b"bedrock_vision") != 1:
+    expected = b"from ." + provider + b" import review_package, vision_policy"
+    if matcher.splitlines().count(expected) != 1 or matcher.count(provider) != 1:
         raise ValueError("UNREVIEWED_OCR_VERSION")
-    return {
-        "backend/hybrid_matching.py": matcher.replace(b".bedrock_vision", b".gemini_vision"),
-        "backend/gemini_vision.py": (ROOT / "ocr-lambda/backend/gemini_vision.py").read_bytes(),
-    }
+    name = "backend/gemini_vision.py"
+    source = (ROOT / "ocr-lambda" / name).read_bytes()
+    replacements = {entry: _patch_verified_package(archive.read(entry)), name: source}
+    if current:
+        if name not in archive.namelist() or "backend/bedrock_vision.py" in archive.namelist():
+            raise ValueError("UNREVIEWED_OCR_VERSION")
+        # 같은 코드로 ZIP을 다시 묶으면 시각만 달라져 불필요한 배포가 발생한다.
+        if archive.read(name) == source:
+            return {}
+    else:
+        replacements["backend/hybrid_matching.py"] = matcher.replace(b".bedrock_vision", b".gemini_vision")
+    if b"\ndef review_unresolved(" not in source or b"\ndef supplement_title_regions(" not in source:
+        raise ValueError("MISSING_GEMINI_REVIEW")
+    return replacements
 
 
 # 내려받은 ZIP의 기존 저장기·라이브러리는 보존하고 Pi 전용 모듈의 문법과 연결을 점검한다.

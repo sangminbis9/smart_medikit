@@ -6,6 +6,7 @@ import os
 import re
 
 from .diagnostics import Diagnostics
+from .gemini_vision import review_unresolved, supplement_title_regions
 from .hybrid_matching import HybridMatcher
 from .image_ocr import (
     ImageError,
@@ -70,6 +71,8 @@ class PackageReader(PaddleReader):
                 # 제목이 있으면 이웃 글자까지 국소 재검출하고, 없으면 검출 확장률을 바꾼다.
                 options.update(deskew_angle=angle, refined=not bool(angle or local_box))
             fresh = self._predict(image, box, **options)
+            if pass_index == 0 and hybrid.policy != "off":
+                fresh = supplement_title_regions(self, image, fresh, min_score)
             diagnostics.regions(fresh, image.shape, pass_index=pass_index, source_box=box)
             for part in fresh:
                 # 의약외품을 같은 상표의 의약품으로 잘못 등록하는 것보다 확인 대기를 우선한다.
@@ -102,8 +105,13 @@ class PackageReader(PaddleReader):
                     if error.code not in RECHECK_ERRORS and not getattr(
                         error, "can_recheck", False
                     ):
+                        review_unresolved(hybrid, data, context, error)
                         raise
-        return hybrid.finish(hybrid.recover(data, lines, error, context))
+        try:
+            return hybrid.finish(hybrid.recover(data, lines, error, context))
+        except RecognitionError as failure:
+            review_unresolved(hybrid, data, context, failure)
+            raise
 
     # 식약처 대조와 운영 허가정보 저장을 연결하며 저신뢰·복수 품목은 등록하지 않는다.
     def identify(self, data, legacy_api, enrich, min_score, event_id, context=None):
@@ -133,7 +141,9 @@ class PackageReader(PaddleReader):
         sizes = []
         if medicine["form"] in ("TABLET", "CAPSULE"):
             try:
-                sizes = permit_pack_sizes(api.details(medicine["product_code"]).get("PACK_UNIT"), medicine["form"])
+                sizes = permit_pack_sizes(
+                    api.details(medicine["product_code"]).get("PACK_UNIT"), medicine["form"]
+                )
             except ApiError as error:
                 LOGGER.info("Pi 포장단위 조회 결과 %s", error.code)
         result = enrich([{"lines": []}], legacy_api, min_score, verified_product=product)
@@ -145,8 +155,11 @@ class PackageReader(PaddleReader):
             observed = medicine["observed_pack_sizes"]
             saved[0]["mfds_pack_sizes"] = sizes
             saved[0]["mfds_pack_quantity"] = (
-                observed[0] if len(observed) == 1 and observed[0] in sizes
-                else sizes[0] if not observed and len(sizes) == 1 else None
+                observed[0]
+                if len(observed) == 1 and observed[0] in sizes
+                else sizes[0]
+                if not observed and len(sizes) == 1
+                else None
             )
         # 공식 품목이 확정됐으므로 선택적 성분·허가정보 장애는 해당 필드의 상태로 보존한다.
         result.update(processing_status="COMPLETED", retryable=False)

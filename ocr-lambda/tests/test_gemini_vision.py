@@ -17,6 +17,8 @@ KEY = "test-only-synthetic"
 # 두 줄 제목, 별도 제형·함량·포장 수량 및 업체가 있는 합성 자료를 만든다.
 @pytest.fixture
 def sample(monkeypatch):
+    monkeypatch.delenv("OCR_MODEL_DIR", raising=False)
+    monkeypatch.delenv("OCR_GEMINI_PACKAGE_MODE", raising=False)
     image = np.full((720, 1600, 3), 145, np.uint8)
     data = cv2.imencode(".png", image)[1].tobytes() + b"private-metadata"
     lines = [
@@ -66,6 +68,137 @@ def sample(monkeypatch):
     client = Mock(return_value=(200, response))
     monkeypatch.setattr(vision, "_generate", client)
     return (data, lines, candidates), client, answer
+
+
+# 가림 모드에서만 사용할 네 모서리와 해시가 등록되지 않은 합성 포장을 준비한다.
+@pytest.fixture
+def masked(sample, monkeypatch):
+    args, client, answer = sample
+    monkeypatch.setenv("OCR_GEMINI_PACKAGE_MODE", "masked")
+    monkeypatch.setenv("OCR_GEMINI_POLICY", "always")
+    monkeypatch.delenv("OCR_GEMINI_APPROVED_SHA256")
+    for line in args[1]:
+        x, y, a, b = line["box"]
+        line["quad"] = [[x, y], [a, y], [a, b], [x, b]]
+    args[1][5]["text"] = "합성제약"
+    return args, client, answer
+
+
+# 승인 목록 없이도 약품 인쇄 영역만 남기고 사진과 OCR 정보에 같은 목록을 사용한다.
+def test_masked_new_package(masked):
+    args, client, answer = masked
+    image = np.full((720, 1600, 3), (10, 50, 150), np.uint8)
+    image[12:43, 64:132] = 245
+    data = cv2.imencode(".png", image)[1].tobytes() + b"original-metadata"
+    lines = args[1] + [args[1][1] | {"text": "가격999원"}, args[1][0]]
+    assert vision.review_package(data, lines, args[2]) == answer
+    client.assert_called_once()
+    parts = client.call_args.args[1]["contents"][0]["parts"]
+    picture = base64.b64decode(parts[0]["inlineData"]["data"])
+    pixels = cv2.imdecode(np.frombuffer(picture, np.uint8), cv2.IMREAD_COLOR)
+    assert pixels.shape == (576, 1280, 3)
+    assert pixels[:, 250:].min() == 255 and pixels[0:45, 32:128].min() < 10
+    assert b"original-metadata" not in picture
+    content = json.loads(parts[1]["text"].split("\n")[-1])
+    assert set(content["ocr"]) == set(map(str, range(6)))
+    assert content["ocr"]["0"]["box"] == [32, 0, 128, 44]
+    assert "999" not in parts[1]["text"]
+
+
+# 개인정보·약봉투 단서는 40개 선별 밖이거나 낮은 신뢰도의 대안이어도 전체 전송을 막는다.
+@pytest.mark.parametrize(
+    "marker",
+    ["조제 약 봉투", "환 자 명", "처방전", "patient", "전문의약품", "test@example.invalid"],
+)
+def test_masked_private_alternative(masked, marker):
+    (data, lines, candidates), client, _ = masked
+    extra = lines[-1] | {"alternatives": [{"text": marker, "score": 0.1}]}
+    assert vision.review_package(data, lines * 10 + [extra], candidates) is None
+    client.assert_not_called()
+
+
+# 가림에 실패하면 원본이 대신 전송되지 않는다.
+@pytest.mark.parametrize("bad", ["missing", "invalid", "no_marker", "typo"])
+def test_no_unmasked_fallback(masked, bad, monkeypatch):
+    (data, lines, candidates), client, _ = masked
+    if bad == "missing":
+        for line in lines:
+            line.pop("quad")
+    elif bad == "invalid":
+        lines[0]["quad"] = [[0, 0], [1600, 0], [1600, 720], [0, 720]]
+    elif bad == "no_marker":
+        lines = lines[:2]
+    else:
+        monkeypatch.setenv("OCR_GEMINI_PACKAGE_MODE", "mask")
+    assert vision.review_package(data, lines, candidates) is None
+    client.assert_not_called()
+
+
+# 뒤 배율에서 처음 찾은 제목을 원본 ID 그대로 참조할 수 있어야 한다.
+def test_late_title_region(masked):
+    args, _, _ = masked
+    lines = [args[1][3]] * 35 + [args[1][0]]
+    _, regions = vision._prepare(args[0], lines, "masked")
+    assert set(regions) == {0, 35}
+
+
+# 모델 요청 직전에 원본 매처에 없는 영역을 만들어 내면 응답 근거를 찾을 수 없다.
+def test_region_ids_bound_to_matcher(masked, monkeypatch):
+    (data, lines, candidates), client, answer = masked
+    monkeypatch.setenv("OCR_MODEL_DIR", "unused")
+    detector = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(vision, "supplement_title_regions", detector)
+    answer["evidence"][0]["region_ids"] = [len(lines)]
+    client.return_value[1]["candidates"][0]["content"]["parts"][0]["text"] = json.dumps(answer)
+    metrics = {}
+    assert vision.review_package(data, lines, candidates, metrics=metrics) is None
+    assert metrics["reason"] == "UNKNOWN_REGION"
+    detector.assert_not_called()
+
+
+# 이름이 일치해도 제형이 불확실하면 등록 근거로 쓰지 않고 해당 필드만 보고한다.
+def test_uncertain_form_is_separate_from_supported_title(sample):
+    args, client, answer = sample
+    answer["uncertain_fields"] = ["dosage_form"]
+    client.return_value[1]["candidates"][0]["content"]["parts"][0]["text"] = json.dumps(answer)
+    stats = {}
+    assert vision.review_package(*args, metrics=stats) is None
+    assert stats["title_supported"] is True and stats["reason"] == "UNCERTAIN"
+    assert stats["field"] == "dosage_form"
+
+
+# 응답의 필드 오류만 기록하고 모델이 돌려준 값은 기록하지 않는다.
+def test_mismatch_reason_without_text(sample, caplog):
+    args, client, answer = sample
+    answer[vision.NAME] = ["비밀응답"]
+    client.return_value[1]["candidates"][0]["content"]["parts"][0]["text"] = json.dumps(answer)
+    metrics = {}
+    assert vision.review_package(*args, metrics=metrics) is None
+    assert metrics["reason"] == "OCR_MISMATCH" and metrics["field"] == vision.NAME
+    assert "비밀응답" not in json.loads(caplog.records[-1].message).values()
+
+
+# 포장에 맞닿은 큰 글자 획을 찾고 두 극성이 같은 고신뢰 상표일 때만 한 줄을 추가한다.
+@pytest.mark.parametrize(
+    "second,score,expected", [("새빛하늘", 0.97, 1), ("새빛하날", 0.99, 0), ("새빛하늘", 0.899, 0)]
+)
+def test_recover_missing_title(masked, second, score, expected):
+    image = np.zeros((400, 800, 3), np.uint8)
+    for x in [60, 180, 300, 420]:
+        cv2.rectangle(image, (x, 50), (x + 75, 180), (255, 255, 255), 15)
+    reader = Mock()
+    infer = reader._engine.return_value.paddlex_pipeline._pipeline.text_rec_model
+    infer.return_value = [
+        {"rec_text": "새빛하늘", "rec_score": 0.98},
+        {"rec_text": second, "rec_score": score},
+    ]
+    result = vision.supplement_title_regions(reader, image, [], 0.9)
+    assert len(result) == expected
+    infer.assert_called_once()
+    if result:
+        assert result[0]["text"] == "새빛하늘" and result[0]["score"] == score
+        assert vision.supplement_title_regions(reader, image, result, 0.9) == result
+        infer.assert_called_once()
 
 
 # 요청 내용과 사용량, 메타데이터 제거 및 원문이 남지 않는 로그를 확인한다.

@@ -5,7 +5,7 @@ import importlib
 import io
 import sys
 import zipfile
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import Mock, patch
 
@@ -25,7 +25,7 @@ def store_fixture():
     store.records.return_value = []
     record = {
         "sequence": 2,
-        "received_at": datetime.now(timezone.utc).isoformat(),
+        "received_at": datetime.now(UTC).isoformat(),
         "SESSION_CLOSED": {
             "package_capture_ok": True,
             "interior_capture_ok": True,
@@ -83,7 +83,7 @@ def test_timeout_uses_receipt_not_capture_time():
     record.pop("MOVEMENT_REQUESTED")
     record["SESSION_CLOSED"]["occurred_at"] = "2020-01-01T00:00:00Z"
     assert reconcile(store, "test", "e2") == "PROCESSING"
-    record["received_at"] = (datetime.now(timezone.utc) - timedelta(minutes=16)).isoformat()
+    record["received_at"] = (datetime.now(UTC) - timedelta(minutes=16)).isoformat()
     assert reconcile(store, "test", "e2") == "REVIEW_REQUIRED"
     assert (
         store.activity.update_item.call_args.kwargs["ExpressionAttributeValues"][":reason"]
@@ -342,7 +342,7 @@ def test_review_view_has_no_photo():
 
 # 실제 저장할 3D 좌표가 mm와 Decimal 계약을 따르는지 검사한다.
 def test_geometry_reaches_inventory():
-    store, record, medicine = store_fixture()
+    _store, record, medicine = store_fixture()
     movement = record["MOVEMENT_REQUESTED"]
     movement["movement"].update(
         geometry={
@@ -456,7 +456,23 @@ def dedicated_ocr_zip(reviewed_ocr_zip, monkeypatch):
         reviewed_ocr_zip,
         {
             **shared,
-            "backend/verified_package.py": b"from .hybrid_matching import review_package\n",
+            "backend/verified_package.py": """from .hybrid_matching import review_package
+from .recognition import RecognitionError
+
+class Reader:
+    # 합성 네 프레임에서 첫 판독과 추가 판독의 영역을 순서대로 모은다.
+    def match_package(self, image, min_score):
+        box = (0, 0, 200, 100)
+        readings = []
+        for index, scale in enumerate((1, 2, 3, 4)):
+            fresh = self._predict(image, box, package=True, scale_factor=scale, refined=index == 3)
+            readings.append(fresh)
+        return readings
+
+    # 선행 판독에 실패한 포장의 합성 복구 경로를 실행한다.
+    def recover(self, review, data, lines, error, context):
+        return review.recover_verified(data, lines, error, context)
+""".encode(),
             "backend/hybrid_matching.py": (
                 b"from .bedrock_vision import review_package, vision_policy\r\n"
                 b"dedicated_correction = True\r\n"
@@ -483,6 +499,8 @@ def test_dedicated_ocr_switches_only_vision(dedicated_ocr_zip, tmp_path, monkeyp
             expected = before.read(name)
             if name == "backend/hybrid_matching.py":
                 expected = expected.replace(b".bedrock_vision", b".gemini_vision")
+            if name == "backend/verified_package.py":
+                expected = deploy._patch_verified_package(expected)
             assert after.read(name) == expected
     path = tmp_path / "dedicated-ocr.zip"
     path.write_bytes(payload)
@@ -493,6 +511,124 @@ def test_dedicated_ocr_switches_only_vision(dedicated_ocr_zip, tmp_path, monkeyp
                 del sys.modules[name]
         loaded = importlib.import_module("backend.verified_package")
         assert loaded.review_package.__module__ == "backend.gemini_vision"
+        vision = importlib.import_module("backend.gemini_vision")
+        assert vision.__file__.startswith(str(path))
+        reader = loaded.Reader()
+        image = object()
+        reader._predict = Mock(side_effect=[["first"], ["second"], ["third"], ["fourth"]])
+        with patch.object(vision, "supplement_title_regions", return_value=["first", "title"]) as fill:
+            readings = reader.match_package(image, 0.93)
+            fill.assert_called_once_with(reader, image, ["first"], 0.93)
+            assert readings == [["first", "title"], ["second"], ["third"], ["fourth"]]
+            assert reader._predict.call_count == 4
+        with patch.object(vision, "review_unresolved", wraps=vision.review_unresolved) as compare:
+            review = Mock(policy="always", metrics={}, ranked=[])
+            args = (b"synthetic", [], None, object())
+            assert reader.recover(review, *args) is review.recover_verified.return_value
+            compare.assert_not_called()
+            review.recover_verified.side_effect = RuntimeError()
+            with pytest.raises(RuntimeError):
+                reader.recover(review, *args)
+            compare.assert_not_called()
+            blocked = loaded.RecognitionError("matching", "TOO_MANY_SEARCH_QUERIES")
+            review.recover_verified.side_effect = blocked
+            review.review.side_effect = TimeoutError()
+            with pytest.raises(loaded.RecognitionError) as caught:
+                reader.recover(review, *args)
+            assert caught.value is blocked
+            compare.assert_called_once_with(review, args[0], args[3], blocked)
+            review.review.assert_called_once_with(args[0], args[3], review.ranked)
+            assert review.recover_verified.call_count == 3
+            # 기존 경로가 호출을 시도한 뒤 보류한 경우에는 재전송하지 않는다.
+            review.metrics["vision"] = {"calls": 1}
+            with pytest.raises(loaded.RecognitionError) as repeated:
+                reader.recover(review, *args)
+            assert repeated.value is blocked and review.review.call_count == 1
+
+
+# 비교 기능을 추가하기 전의 Gemini 연결과 복구 진입점을 합성한 ZIP만 승인한다.
+@pytest.fixture
+def gemini_ocr_zip(dedicated_ocr_zip, monkeypatch):
+    with zipfile.ZipFile(io.BytesIO(dedicated_ocr_zip)) as archive:
+        matcher = archive.read("backend/hybrid_matching.py")
+    payload = deploy.replace_files(
+        dedicated_ocr_zip,
+        {
+            "backend/hybrid_matching.py": matcher.replace(b".bedrock_vision", b".gemini_vision"),
+            "backend/gemini_vision.py": (deploy.ROOT / "ocr-lambda/backend/gemini_vision.py").read_bytes(),
+        },
+        remove=("backend/bedrock_vision.py",),
+    )
+    monkeypatch.setattr(deploy, "GEMINI_OCR_ZIP_HASH", hashlib.sha256(payload).hexdigest())
+    return payload
+
+
+# 판독기와 포장 보완 진입점만 갱신하며 일반 배포에서는 교체하지 않는다.
+def test_gemini_ocr_updates_reader_and_unresolved_review(gemini_ocr_zip, monkeypatch, tmp_path):
+    assert deploy.prepare_ocr_files(gemini_ocr_zip, include_package=True) == {}
+    assert deploy.prepare_ocr_zip(gemini_ocr_zip, include_package=True) == gemini_ocr_zip
+    name = "backend/gemini_vision.py"
+    source = tmp_path / "ocr-lambda" / name
+    source.parent.mkdir(parents=True)
+    source.write_bytes((deploy.ROOT / "ocr-lambda" / name).read_bytes() + b"\nrevision = 2\n")
+    monkeypatch.setattr(deploy, "ROOT", tmp_path)
+    assert deploy.prepare_ocr_zip(gemini_ocr_zip, include_package=False) == gemini_ocr_zip
+    payload = deploy.prepare_ocr_zip(gemini_ocr_zip, include_package=True)
+    with (
+        zipfile.ZipFile(io.BytesIO(gemini_ocr_zip)) as before,
+        zipfile.ZipFile(io.BytesIO(payload)) as after,
+    ):
+        assert after.testzip() is None
+        assert set(after.namelist()) == set(before.namelist())
+        entry = "backend/verified_package.py"
+        assert {p for p in after.namelist() if before.read(p) != after.read(p)} == {name, entry}
+        assert after.read(entry) == deploy._patch_verified_package(before.read(entry))
+        assert after.read(name) == source.read_bytes()
+    # 배포 결과물도 다음 갱신 시점에는 별도의 검토가 필요하다.
+    with pytest.raises(ValueError, match="UNREVIEWED_OCR_VERSION"):
+        deploy.prepare_ocr_zip(payload, include_package=True)
+
+
+# 재검토를 위해 해시를 바꿔도 예상한 판독·보류 위치가 없거나 여러 개면 중단한다.
+@pytest.mark.parametrize(
+    "target",
+    [
+        b"        return review.recover_verified(data, lines, error, context)\n",
+        b"            fresh = self._predict(image, box, package=True, scale_factor=scale, refined=index == 3)\n",
+    ],
+)
+@pytest.mark.parametrize("copies", [0, 2])
+def test_gemini_ocr_rejects_changed_recovery_site(gemini_ocr_zip, monkeypatch, copies, target):
+    entry = "backend/verified_package.py"
+    with zipfile.ZipFile(io.BytesIO(gemini_ocr_zip)) as archive:
+        original = archive.read(entry)
+    changed = deploy.replace_files(gemini_ocr_zip, {entry: original.replace(target, target * copies)})
+    monkeypatch.setattr(deploy, "GEMINI_OCR_ZIP_HASH", hashlib.sha256(changed).hexdigest())
+    with pytest.raises(ValueError, match="UNREVIEWED_OCR_VERSION"):
+        deploy.prepare_ocr_zip(changed, include_package=True)
+
+
+# 보완 함수 중 하나라도 누락한 판독기와 새 진입점이 함께 배포되지 않도록 한다.
+@pytest.mark.parametrize("helper", [b"review_unresolved", b"supplement_title_regions"])
+def test_gemini_ocr_requires_review_helper(gemini_ocr_zip, monkeypatch, tmp_path, helper):
+    source = tmp_path / "ocr-lambda/backend/gemini_vision.py"
+    source.parent.mkdir(parents=True)
+    current = (deploy.ROOT / "ocr-lambda/backend/gemini_vision.py").read_bytes()
+    source.write_bytes(current.replace(b"def " + helper + b"(", b"def renamed("))
+    monkeypatch.setattr(deploy, "ROOT", tmp_path)
+    with pytest.raises(ValueError, match="MISSING_GEMINI_REVIEW"):
+        deploy.prepare_ocr_zip(gemini_ocr_zip, include_package=True)
+
+
+# 판독기만 같은 미승인 ZIP도 거부하고, 재검토 시 잘못된 연결과 이전 공급자 잔존을 검사한다.
+@pytest.mark.parametrize("member", ["backend/hybrid_matching.py", "backend/bedrock_vision.py"])
+def test_gemini_ocr_rejects_drift_or_mixed_modules(gemini_ocr_zip, monkeypatch, member):
+    changed = deploy.replace_files(gemini_ocr_zip, {member: b""})
+    with pytest.raises(ValueError, match="UNREVIEWED_OCR_VERSION"):
+        deploy.prepare_ocr_zip(changed, include_package=True)
+    monkeypatch.setattr(deploy, "GEMINI_OCR_ZIP_HASH", hashlib.sha256(changed).hexdigest())
+    with pytest.raises(ValueError, match="UNREVIEWED_OCR_VERSION"):
+        deploy.prepare_ocr_zip(changed, include_package=True)
 
 
 # 저장기만 달라져도 승인되지 않은 운영 ZIP에는 구형 패치와 새 판독기를 모두 적용하지 않는다.

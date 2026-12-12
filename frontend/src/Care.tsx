@@ -5,6 +5,41 @@ import type { Medkit } from './useMedkit';
 import { Badge, EmptyState, Icon, Note } from './ui';
 import CareMedicines from './CareMedicines';
 
+const symptomIcons: Record<string, string> = {
+  headache: '🤕',
+  fever: '🌡️',
+  'muscle-ache': '💪',
+  'period-pain': '🌸',
+  'joint-pain': '🦴',
+  'runny-nose': '🤧',
+  'blocked-nose': '👃',
+  sneezing: '🤧',
+  'sore-throat': '🗣️',
+  'dry-cough': '😷',
+  'productive-cough': '🫁',
+  indigestion: '🍽️',
+  heartburn: '🔥',
+  bloating: '🫧',
+  diarrhoea: '💧',
+  constipation: '🚻',
+  'motion-sickness': '🚗',
+  'allergic-rhinitis': '🌼',
+  hives: '✋',
+  'insect-bite': '🦟',
+  'mouth-ulcer': '👄',
+  toothache: '🦷',
+  'dry-eyes': '👁️',
+  'itchy-eyes': '👀',
+  'athletes-foot': '🦶',
+  'contact-dermatitis': '🖐️',
+  acne: '🫧',
+  'cold-sore': '👄',
+  cuts: '🩹',
+  burns: '🔥',
+  sprains: '🦵',
+  sunburn: '☀️',
+};
+
 // 검색과 카테고리를 주소에 남겨 상세 화면에서 돌아와도 탐색을 유지한다.
 export function CareIndex() {
   const [params, setParams] = useSearchParams();
@@ -102,10 +137,11 @@ export function CareIndex() {
           },
         )}
       </nav>
-      <p className="care-result-count" role="status">
-        {query ? `“${query}” 검색 결과` : '살펴볼 수 있는 증상'}{' '}
-        <strong>{results.length}개</strong>
-      </p>
+      {query && (
+        <p className="care-result-count" role="status">
+          “{query}” 검색 결과 <strong>{results.length}개</strong>
+        </p>
+      )}
       {!results.length && (
         <EmptyState
           title="검색한 증상을 찾지 못했어요"
@@ -146,7 +182,15 @@ export function CareIndex() {
                           to={`/care/${item.id}${currentParams.size ? `?${currentParams}` : ''}`}
                           className="care-symptom-link"
                         >
-                          <span>{item.name}</span>
+                          <span className="care-symptom-label">
+                            <span
+                              className="care-symptom-icon"
+                              aria-hidden="true"
+                            >
+                              {symptomIcons[item.id] || '🩺'}
+                            </span>
+                            {item.name}
+                          </span>
                           <Icon name="next" />
                         </Link>
                       );

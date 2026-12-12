@@ -54,6 +54,7 @@ class CaptureController:
         self.pulse_seconds = config["gpio"]["ring_pulse_seconds"]
         self.green_until = None
         self.package_light_at = None
+        self.last_candidate_at = None
         self.state = "CLOSED"
         self.session_id = None
         self.previous = None
@@ -81,6 +82,7 @@ class CaptureController:
     # 후보 소실 시 조명을 끄고 다음 검출은 새 추적으로 시작한다.
     def clear_package_signal(self):
         self.tracker.reset()
+        self.last_candidate_at = None
         if self.package_light_at is not None:
             self.package_light_at = None
             self.previous = self.stable_since = None
@@ -139,6 +141,7 @@ class CaptureController:
         self.was_open = opened
         self.green_until = None
         self.package_light_at = None
+        self.last_candidate_at = None
         if opened:
             LOGGER.info("뚜껑이 열렸습니다. 촬영을 시작합니다.", extra={"section_start": True})
             if self.session_id is not None:
@@ -154,7 +157,9 @@ class CaptureController:
             self.tracker.reset()
             self.board.set_ring(None)
         elif self.session_id is not None:
-            LOGGER.info("뚜껑이 닫혔습니다. 보관함 내부 촬영을 시작합니다.", extra={"section_start": True})
+            LOGGER.info(
+                "뚜껑이 닫혔습니다. 보관함 내부 촬영을 시작합니다.", extra={"section_start": True}
+            )
             self.closed_at = datetime.now(timezone.utc).isoformat()
             self.state = "CLOSING"
             self.close_started = now
@@ -195,8 +200,7 @@ class CaptureController:
             # 배경에서 초점을 잡지 못하거나 영상이 계속 움직여도 탐색을 시작한다.
             # 포장 초점과 화질은 촬영할 때 확인한다.
             if (
-                self.stable_since is not None
-                and now - self.stable_since >= warmup_seconds
+                self.stable_since is not None and now - self.stable_since >= warmup_seconds
             ) or now - self.warmup_started >= 2 * warmup_seconds:
                 self.background = gray.copy()
                 self.ready_at = now
@@ -246,8 +250,18 @@ class CaptureController:
                 pixel_threshold=self.rules["pixel_threshold"],
             )
             if candidate is None:
+                # 짧은 검출 누락은 기다리되 오래된 박스로 촬영하지 않는다.
+                if (
+                    self.last_candidate_at is not None
+                    and now - self.last_candidate_at <= self.config["detector"]["max_age_seconds"]
+                ):
+                    if self.package_light_at is not None:
+                        self.package_light_at = None
+                        self.board.set_ring(None)
+                    return
                 self.clear_package_signal()
                 return
+            self.last_candidate_at = result.captured_at
             if self.package_light_at is None:
                 # 점등 이전 결과는 조명 표시만 하고 촬영에는 새 검출을 기다린다.
                 self.board.set_ring("yellow")
@@ -266,13 +280,27 @@ class CaptureController:
             ):
                 return
             box = candidate.box
+            # 화면 경계에 닿은 객체는 포장이 실제로 잘렸을 가능성이 있다.
+            if box[0] <= 0 or box[1] <= 0 or box[2] >= 1 or box[3] >= 1:
+                LOGGER.info("촬영 보류: 포장이 화면 경계에 닿았습니다.")
+                return
             current_crop = crop_box(gray, box)
             # 늦게 도착한 박스로 이미 사라지거나 크게 움직인 포장을 찍지 않는다.
+            local_motion = motion_score(crop_box(previous, box), current_crop)
+            capture_motion = motion_score(crop_box(detected_gray, box), current_crop)
+            LOGGER.debug(
+                "후보 %s 신뢰도 %.3f 면적 %.4f · 연속 %.2f초 · 움직임 %.3f/%.3f · AF %s",
+                candidate.label,
+                candidate.confidence,
+                (box[2] - box[0]) * (box[3] - box[1]),
+                self.tracker.stable_duration,
+                local_motion,
+                capture_motion,
+                frame.autofocus_ok,
+            )
             if (
-                motion_score(crop_box(previous, box), current_crop)
-                > self.rules["package_motion_threshold"]
-                or motion_score(crop_box(detected_gray, box), current_crop)
-                > self.rules["package_capture_motion_threshold"]
+                local_motion > self.rules["package_motion_threshold"]
+                or capture_motion > self.rules["package_capture_motion_threshold"]
                 or not self.quality_ok("package", frame, box)
             ):
                 return
@@ -363,7 +391,9 @@ class CaptureController:
             )
             if not ok:
                 raise OSError("JPEG 변환 실패")
-            self.outbox.save_capture(self.session_id, kind, encoded.tobytes(), captured_at=captured_at)
+            self.outbox.save_capture(
+                self.session_id, kind, encoded.tobytes(), captured_at=captured_at
+            )
             if kind == "package":
                 LOGGER.info("약품 포장 감지 및 촬영 성공.")
             else:
@@ -371,7 +401,9 @@ class CaptureController:
             return True
         except Exception as error:
             # 사진·서버 응답 원문 대신 오류 종류만 기록한다.
-            LOGGER.warning("촬영 또는 저장 실패. 카메라와 저장 공간을 확인하세요. (%s)", type(error).__name__)
+            LOGGER.warning(
+                "촬영 또는 저장 실패. 카메라와 저장 공간을 확인하세요. (%s)", type(error).__name__
+            )
             return False
 
     # 내부 촬영 실패를 최초 시도와 최대 두 번의 추가 시도로 제한한다.

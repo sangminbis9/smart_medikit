@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 
 import cv2
@@ -15,6 +16,8 @@ from .image_quality import (
     assess_photo,
     padded_bounds,
 )
+
+LOGGER = logging.getLogger(__name__)
 
 
 # 전체 화면을 유지하면서 비교용 회색조 영상을 작게 만든다.
@@ -171,11 +174,27 @@ class CandidateTracker:
             return False
         if self._last_at is not None and detected_at <= self._last_at:
             return False
+        overlap = iou(candidate.box, self._candidate.box) if self._candidate else 0.0
+        nearby = False
+        if self._candidate:
+            a, b = self._candidate.box, candidate.box
+            aw, ah = a[2] - a[0], a[3] - a[1]
+            bw, bh = b[2] - b[0], b[3] - b[1]
+            if min(aw, ah, bw, bh) > 0:
+                distance = math.hypot(
+                    (a[0] + a[2] - b[0] - b[2]) / 2, (a[1] + a[3] - b[1] - b[3]) / 2
+                )
+                nearby = (
+                    distance <= 0.2 * math.hypot(aw, ah)
+                    and 0.7 <= bw / aw <= 1.4
+                    and 0.7 <= bh / ah <= 1.4
+                )
+                LOGGER.debug("후보 추적: IoU %.3f · 중심 이동 %.3f", overlap, distance)
         continues = (
             self._candidate is not None
             and self._last_at is not None
             and detected_at - self._last_at <= self.max_gap_seconds
-            and iou(candidate.box, self._candidate.box) >= self.min_iou
+            and (overlap >= self.min_iou or nearby)
         )
         if not continues:
             self._started_at = detected_at

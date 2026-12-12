@@ -99,6 +99,14 @@ class VisionTests(unittest.TestCase):
         tracker.update(None, 3.5, True)
         self.assertFalse(tracker.update(replacement, 4, True))
 
+    # 가늘고 작은 포장의 중심과 크기가 비슷하면 IoU가 낮아도 추적을 유지한다.
+    def test_small_iou_change_preserves_nearby_candidate(self):
+        tracker = CandidateTracker(stable_seconds=0.4, min_iou=0.8, max_gap_seconds=1)
+        first = Detection((0.2, 0.2, 0.3, 0.6), 0.8, "ointment tube")
+        shifted = Detection((0.22, 0.2, 0.32, 0.6), 0.7, "pill blister pack")
+        tracker.update(first, 0, True)
+        self.assertTrue(tracker.update(shifted, 0.4, True))
+
 
 if __name__ == "__main__":
     unittest.main()

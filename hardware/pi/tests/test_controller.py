@@ -280,20 +280,19 @@ def test_poor_package_exposure_blocks_preview(rig, low, high):
     camera.capture.assert_not_called()
 
 
-# 손을 포함한 검출 박스가 화면 끝에 닿아도 포장이 선명하면 사진을 저장한다.
-def test_package_margin_is_advisory(rig, caplog):
+# 검출 박스가 화면 끝에 닿으면 잘렸을 가능성이 있어 촬영을 보류한다.
+def test_package_touching_frame_edge_is_blocked(rig, caplog):
     controller, camera, _, outbox, _, package = rig
     controller.detector.box = Detection((0.0, 0.1, 0.65, 0.85), 0.9, "box")
     package[53:120, :32] = 135
     warmup(rig)
     with caplog.at_level(logging.INFO):
         present(rig)
-    assert controller.state == "CAPTURED"
-    camera.capture.assert_called_once()
+    assert controller.state == "READY"
+    camera.capture.assert_not_called()
     controller.finish()
-    assert outbox.head()["package_capture_ok"]
-    for stage in ("미리보기", "촬영본"):
-        assert f"포장 {stage} 품질: 가장자리 여백 부족(참고)" in caplog.text
+    assert not outbox.head()["package_capture_ok"]
+    assert "포장이 화면 경계에 닿았습니다" in caplog.text
 
 
 # 빈 배경에 초점이 안 맞거나 준비 중 움직여도 제한 시간 안에 탐색으로 진입한다.

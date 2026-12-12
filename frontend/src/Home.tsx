@@ -85,12 +85,6 @@ export default function Home({
     ) || items[0];
   const selectedId = active?.package_id || null;
   const index = active ? items.indexOf(active) : -1;
-  let stored = 0;
-  let review = 0;
-  for (const item of data.packages) {
-    if (item.state === 'STORED') stored++;
-    if (!item.expiry.verified && item.state === 'STORED') review++;
-  }
 
   useEffect(
     // 목록 스크롤에 따라 가장 가까운 카드와 3D 선택을 맞춘다.
@@ -164,10 +158,6 @@ export default function Home({
         <div>
           <h1>우리집 약품함</h1>
           <p>보고 있는 약을, 보관함에서도 바로 찾아보세요.</p>
-        </div>
-        <div className="heading-badges">
-          <Badge tone="green">보관 중 {stored}</Badge>
-          <Badge tone="amber">확인할 정보 {review}</Badge>
         </div>
         <Link className="mobile-connection" to="/device">
           <Badge tone={demo ? 'amber' : 'neutral'}>

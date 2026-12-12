@@ -559,6 +559,22 @@
 .usage-precautions p + .usage-numbered {
   border-color: #e9d9c5;
 }
+.usage-precautions .usage-group-title {
+  color: #493519;
+  font-size: 1.04em;
+  font-weight: 700;
+  line-height: 1.65;
+}
+.usage-precautions .usage-group-title:not(:first-child) {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid #e9d9c5;
+}
+.usage-precautions .usage-group-title ~ p {
+  margin: 7px 0 0;
+  padding: 0 0 0 1.55em;
+  border: 0;
+}
 .product-document p + .usage-text {
   margin-top: 8px;
 }

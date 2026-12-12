@@ -1,3 +1,4 @@
+import { Fragment } from 'react';
 import { displayMedicineName, type Medicine } from './data';
 import { Badge } from './ui';
 
@@ -29,11 +30,32 @@ export function usageParagraphs(text: string) {
   return rows;
 }
 
-// 평문과 표 사이의 문단에 같은 번호 강조와 구분선을 적용한다.
-function UsageText({ text }: { text: string }) {
+// 평문과 표 사이의 문단에 같은 번호 체계를 적용한다.
+function UsageText({
+  text,
+  precautions = false,
+}: {
+  text: string;
+  precautions?: boolean;
+}) {
   return usageParagraphs(text).map(
     // 원문 번호를 그대로 사용해 중첩 목록과 건너뛴 번호를 유지한다.
     function paragraph({ number, body }, index) {
+      // 주의사항의 대항목 첫 줄만 제목으로 읽고 번호 없는 후속 설명은 본문으로 둔다.
+      if (precautions && /^\d+\.$/.test(number)) {
+        const [title, ...lines] = body.split('\n');
+        return (
+          <Fragment key={index}>
+            <h4 className="usage-numbered usage-group-title">
+              <strong>{number}</strong>
+              <span>{title}</span>
+            </h4>
+            {lines.length > 0 && (
+              <p className="usage-text">{lines.join('\n')}</p>
+            )}
+          </Fragment>
+        );
+      }
       return (
         <p key={index} className={number ? 'usage-numbered' : 'usage-text'}>
           {number && <strong>{number}</strong>}
@@ -62,7 +84,13 @@ function DocumentBlocks({
               index === 0
                 ? formatSectionText(item.text, section)
                 : formatProductText(item.text);
-            return text ? <UsageText key={index} text={text} /> : null;
+            return text ? (
+              <UsageText
+                key={index}
+                text={text}
+                precautions={section === 'precautions'}
+              />
+            ) : null;
           }
           const first = item.rows[0]?.cells;
           const second = item.rows[1]?.cells;
@@ -303,6 +331,7 @@ export default function MedicineUsage({
               />
             ) : (
               <UsageText
+                precautions
                 text={
                   formatSectionText(info?.precautions, 'precautions') ||
                   '사용 시 주의사항 확인 필요'

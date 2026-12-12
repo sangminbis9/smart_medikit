@@ -484,11 +484,14 @@ test('약품 상세에서 번호별 구분선과 임시 기준일을 표시한�
     .click();
   const detail = page.locator('.detail-content');
   await expect(detail.getByText('2027.02.01', { exact: true })).toBeVisible();
-  const rows = detail.locator('.usage-precautions .usage-numbered');
+  const rows = detail.locator('.usage-precautions h4');
   await expect(rows).toHaveText([
-    '1. 첫 번째 항목 1일 2회',
+    '1. 첫 번째 항목',
     '2. 다음 항목은 소수 1.25와 함께 표시합니다.',
   ]);
+  await expect(detail.locator('.usage-precautions .usage-text')).toHaveText(
+    '1일 2회',
+  );
   await expect(rows.last()).toHaveCSS('border-top-width', '1px');
   // 작은 화면에서도 본문이 카드 밖으로 가로로 넘치지 않아야 한다.
   expect(
@@ -500,6 +503,80 @@ test('약품 상세에서 번호별 구분선과 임시 기준일을 표시한�
   await expect(page.locator('.care-related-package')).toContainText(
     '유통기한: 2027.02.01',
   );
+});
+
+// 평문과 표가 섞인 문서 모두에서 항목 제목과 하위 번호를 구분한다.
+test('주의사항 묶음 제목과 하위 항목을 구분한다', async function cautionGroups({
+  page,
+  isMobile,
+}) {
+  if (isMobile) await page.setViewportSize({ width: 320, height: 700 });
+  const item = syntheticPackage();
+  const info = item.medicines[0].product_info!;
+  const lines = [
+    '사용상의주의사항',
+    '1. 첫 묶음',
+    '1) 세부 항목',
+    '2) 다른 항목',
+    '2. 두 번째 묶음',
+    '2주 뒤 설명',
+    '3. 보관',
+    '1) 마지막 항목',
+  ];
+  info.precautions = lines.join('\n');
+  // 동일한 텍스트를 평문과 구조화 블록 두 형식으로 전달한다.
+  await page.route('**/api/**', async function inventory(route) {
+    await route.fulfill({
+      json: route.request().url().includes('/inventory')
+        ? {
+            box: { box_id: 'test-box' },
+            packages: [item],
+            inventory_status: 'CONFIRMED',
+          }
+        : { alerts: [] },
+    });
+  });
+  for (const structured of [false, true]) {
+    if (structured) {
+      info.documents = {
+        indications: null,
+        dosage: null,
+        // 식약처 문서의 줄별 텍스트 블록을 재현한다.
+        precautions: lines.map(function block(text) {
+          return { type: 'text' as const, text };
+        }),
+      };
+      info.documents.precautions!.splice(4, 0, {
+        type: 'table',
+        rows: [
+          {
+            cells: [{ text: '표 내용', rowspan: 1, colspan: 1, header: false }],
+          },
+        ],
+      });
+    }
+    await page.goto('/');
+    await page
+      .getByRole('link', { name: '검증 전용 합성 제품 상세 보기' })
+      .click();
+    const section = page.locator('.usage-precautions');
+    const titles = section.getByRole('heading', { level: 4 });
+    await expect(titles).toHaveText([lines[1], lines[4], lines[6]]);
+    await expect(titles.first()).toHaveCSS('font-weight', '700');
+    await expect(titles.last()).toHaveCSS('border-top-width', '1px');
+    const children = section.locator('p.usage-numbered');
+    await expect(children).toHaveText([lines[2], lines[3], lines[7]]);
+    await expect(children.nth(1)).toHaveCSS('border-top-width', '0px');
+    await expect(section.locator('p.usage-text')).toHaveText(lines[5]);
+    await expect(section.locator('table')).toHaveCount(structured ? 1 : 0);
+    await expect(section).not.toContainText(lines[0]);
+    // 좁은 화면에서 들여쓰기가 본문을 잘라내지 않아야 한다.
+    expect(
+      await section.evaluate(function fits(el) {
+        return el.scrollWidth <= el.clientWidth;
+      }),
+    ).toBe(true);
+  }
 });
 
 // 긴 제품 정보가 작은 화면에서 스크롤되고 닫기 버튼을 유지하는지 확인한다.

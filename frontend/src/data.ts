@@ -253,13 +253,14 @@ export function expiryValue(item: Package, today = dayKey()): string {
   if (expiry.verified && expiry.actual_expiry)
     return `${expiry.actual_expiry.replaceAll('-', '.')}${expiry.actual_expiry < today ? ' · 만료' : ''}`;
   if (expiry.temporary_management_date)
-    return `미확인 · 임시 기준일 ${expiry.temporary_management_date.replaceAll('-', '.')}`;
+    return `${expiry.temporary_management_date.replaceAll('-', '.')} (임시)`;
   return '미확인';
 }
 
 // 목록에서는 상세 화면의 유통기한 값에 항목명을 함께 표시한다.
 export function expiryLabel(item: Package, today = dayKey()): string {
-  return `유통기한 ${expiryValue(item, today)}`;
+  const value = expiryValue(item, today);
+  return value === '미확인' ? '유통기한 미확인' : `유통기한: ${value}`;
 }
 
 // 모든 달력과 당일 표시를 한국 날짜로 통일한다.

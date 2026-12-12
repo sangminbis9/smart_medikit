@@ -174,12 +174,15 @@ describe('표시 정책', function policies() {
       verified: false,
       temporary_management_date: '2027-01-01',
     };
-    expect(expiryLabel(item)).toBe('유통기한 미확인 · 임시 기준일 2027.01.01');
+    expect(expiryLabel(item)).toBe('유통기한: 2027.01.01 (임시)');
+    item.expiry.verified = true;
+    expect(expiryLabel(item, '2027-12-01')).toBe('유통기한: 2027.12.01');
+    item.expiry.verified = false;
     item.expiry.temporary_management_date = null;
     expect(expiryLabel(item)).toBe('유통기한 미확인');
     item.expiry.verified = true;
-    expect(expiryLabel(item, '2027-12-01')).toBe('유통기한 2027.12.01');
-    expect(expiryLabel(item, '2027-12-02')).toBe('유통기한 2027.12.01 · 만료');
+    expect(expiryLabel(item, '2027-12-01')).toBe('유통기한: 2027.12.01');
+    expect(expiryLabel(item, '2027-12-02')).toBe('유통기한: 2027.12.01 · 만료');
   });
   // 날짜 경계를 기기의 로컬 시간대 대신 한국 날짜로 계산한다.
   it('자정 경계를 KST로 구분한다', function koreanMidnight() {

@@ -438,10 +438,12 @@ test('제품 캐시만 있으면 보유 여부와 사용정보 부족을 알린�
   await expect(page.getByText(/알림 이력이 아직 연결되지/)).toBeVisible();
 });
 
-// 홈에서 실제 포장 상세를 열어 긴 번호 목록과 미확인 날짜 표시를 점검한다.
+// 홈에서 포장 상세를 열어 긴 번호 목록과 임시 날짜 표시를 점검한다.
 test('약품 상세에서 번호별 구분선과 임시 기준일을 표시한다', async function packageRows({
   page,
+  isMobile,
 }) {
+  if (isMobile) await page.setViewportSize({ width: 320, height: 700 });
   const item = syntheticPackage();
   item.expiry = {
     verified: false,
@@ -464,16 +466,26 @@ test('약품 상세에서 번호별 구분선과 임시 기준일을 표시한�
     });
   });
   await page.goto('/');
-  await expect(page.locator('.package-card')).toContainText(
-    '유통기한 미확인 · 임시 기준일 2027.02.01',
-  );
+  const expiry = page.getByText('유통기한: 2027.02.01 (임시)', { exact: true });
+  await expect(expiry).toBeVisible();
+  // 작은 화면에서도 날짜가 카드 바깥으로 잘리지 않아야 한다.
+  expect(
+    await expiry.evaluate(function fitsCard(element) {
+      const card = element.closest('.package-card')!.getBoundingClientRect();
+      const badge = element.getBoundingClientRect();
+      return (
+        badge.left >= card.left &&
+        badge.right <= Math.min(card.right, window.innerWidth)
+      );
+    }),
+  ).toBe(true);
   await page
     .getByRole('link', { name: '검증 전용 합성 제품 상세 보기' })
     .click();
   const detail = page.locator('.detail-content');
-  await expect(detail.getByText('미확인 · 임시 기준일 2027.02.01')).toHaveCount(
-    1,
-  );
+  await expect(
+    detail.getByText('2027.02.01 (임시)', { exact: true }),
+  ).toBeVisible();
   const rows = detail.locator('.usage-precautions .usage-numbered');
   await expect(rows).toHaveText([
     '1. 첫 번째 항목 1일 2회',
@@ -486,6 +498,10 @@ test('약품 상세에서 번호별 구분선과 임시 기준일을 표시한�
       return element.scrollWidth <= element.clientWidth;
     }),
   ).toBe(true);
+  await page.goto('/care/headache');
+  await expect(page.locator('.care-related-package')).toContainText(
+    '유통기한: 2027.02.01 (임시)',
+  );
 });
 
 // 긴 제품 정보가 작은 화면에서 스크롤되고 닫기 버튼을 유지하는지 확인한다.

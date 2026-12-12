@@ -173,3 +173,67 @@ export function readDirections(
       : {};
   });
 }
+
+// 제형이 깨져도 같은 행에서 반복 확인된 횟수와 일수는 보존한다.
+export function confirmedSchedule(readings: string[]): Directions {
+  const pairs = new Set<string>();
+  let count = 0;
+  for (const reading of readings) {
+    const text = reading.normalize('NFKC').replace(/\s/g, '');
+    if (storage.test(text) || text.split('회').length !== 2) continue;
+    const match = text.match(
+      /(?<![\d.,])([1-9]\d?)회([1-9]\d{0,2})일(?:분|수)?$/,
+    );
+    if (!match) continue;
+    pairs.add(match[1] + ',' + match[2]);
+    count++;
+  }
+  if (count < 2 || pairs.size !== 1) return {};
+  const [frequency, days] = [...pairs][0].split(',').map(Number);
+  return { frequency, days };
+}
+
+// 행 안에서 분리된 지시 조각을 합치고 보관 문구와 이웃 행은 제외한다.
+export function guideCell(
+  row: PhotoLine,
+  lines: PhotoLine[],
+  start: number,
+  h: number,
+) {
+  const guides = lines.filter(function known(c) {
+    return (
+      c.x0 >= start && /회\s*\d+\s*일/.test(c.text) && !storage.test(c.text)
+    );
+  });
+  const candidates = lines.filter(function same(c) {
+    return (
+      c.band === row.band &&
+      c.x0 >= start &&
+      Math.abs(c.y0 - row.y0) < h * 0.8 &&
+      !storage.test(c.text) &&
+      guides.some(function near(g) {
+        return c.x0 >= g.x0 - h && c.x1 <= g.x1 + 2 * h;
+      })
+    );
+  });
+  if (!candidates.length) return;
+  const first = candidates[0];
+  const bounds = candidates.map(function bounds(c) {
+    return c.originalY ?? [c.y0, c.y1];
+  });
+  if (
+    Math.max(...bounds.map((b) => b[0])) -
+      Math.min(...bounds.map((b) => b[0])) >
+    h * 0.45
+  )
+    return;
+  return {
+    ...first,
+    x0: Math.min(...candidates.map((c) => c.x0)),
+    x1: Math.max(...candidates.map((c) => c.x1)),
+    originalY: [
+      Math.min(...bounds.map((b) => b[0])),
+      Math.max(...bounds.map((b) => b[1])),
+    ] as [number, number],
+  };
+}

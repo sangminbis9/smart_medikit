@@ -166,3 +166,88 @@ export function titleBox(
     inkStart: run.start,
   };
 }
+
+// OCR이 놓친 행도 복구하도록 어두운 인쇄 획의 가로·세로 분포로 영역을 찾는다.
+export function printedRows(
+  pixels: ImageData,
+  x0: number,
+  x1: number,
+  y0: number,
+  y1: number,
+  h: number,
+) {
+  const left = Math.max(0, Math.floor(x0)),
+    right = Math.min(pixels.width, Math.ceil(x1));
+  const runs: { x0: number; x1: number; y0: number; y1: number }[] = [];
+  for (
+    let y = Math.max(0, Math.floor(y0));
+    y < Math.min(pixels.height, y1);
+    y++
+  ) {
+    let min = right,
+      max = left,
+      n = 0;
+    for (let x = left; x < right; x++) {
+      if (pixels.data[4 * (y * pixels.width + x) + 1] < 120) {
+        min = Math.min(min, x);
+        max = x;
+        n++;
+      }
+    }
+    if (n < Math.max(3, h * 0.08)) continue;
+    const last = runs.at(-1);
+    if (!last || y - last.y1 > h * 0.07)
+      runs.push({ x0: min, x1: max + 1, y0: y, y1: y + 1 });
+    else {
+      last.y1 = y + 1;
+      last.x0 = Math.min(last.x0, min);
+      last.x1 = Math.max(last.x1, max + 1);
+    }
+  }
+  return runs.filter(function usable(r) {
+    return r.y1 - r.y0 >= h * 0.36 && r.y1 - r.y0 <= h * 1.55;
+  });
+}
+
+// 다른 행에서는 복약 열의 가로 위치만 가져오고 숫자는 해당 행의 인쇄 영역에서 읽는다.
+export function missingGuide(
+  pixels: ImageData,
+  row: PhotoLine,
+  lines: PhotoLine[],
+  rules: Rule[],
+  left: number,
+  start: number,
+  h: number,
+) {
+  const guides = lines.filter(function known(c) {
+    return (
+      c.x0 >= start &&
+      /회\s*\d+\s*일/.test(c.text) &&
+      !/실온|보관|°|~/.test(c.text)
+    );
+  });
+  if (!guides.length) return;
+  const xs = guides.map((c) => c.x0).sort((a, b) => a - b);
+  const x = xs[Math.floor(xs.length / 2)];
+  const far = Math.max(
+    ...guides.filter((c) => Math.abs(c.x0 - x) < h).map((c) => c.x1),
+  );
+  const rule = rules[row.band ?? 0] ?? rules.at(-1);
+  const center = (row.y0 + row.y1) / 2 + (rule?.slope ?? 0) * (x - left);
+  const boxes = printedRows(
+    pixels,
+    x - h * 0.68,
+    far + h * 1.7,
+    center - h * 0.75,
+    center + h * 0.75,
+    h,
+  ).filter(
+    (b) =>
+      Math.abs((b.y0 + b.y1) / 2 - center) < h * 0.4 && b.x1 - b.x0 > h * 2,
+  );
+  if (boxes.length !== 1) return;
+  const box = boxes[0];
+  const [cell] = alignCells([{ ...box, text: '', confidence: 0 }], rules, left);
+  if (cell.band !== row.band || Math.abs(cell.y0 - row.y0) > h * 0.75) return;
+  return cell;
+}

@@ -22,7 +22,7 @@ export function doseTable(lines: PhotoLine[]) {
     for (const c of group) {
       text += c.text.replace(/[\s|/·]/g, '');
       const m = text.match(
-        /^(약품명)?((?:1회)?(?:투약량|복용량))((?:1일)?횟수)((?:투약)?일[수분])(총투.*)?$/,
+        /^(약품명)?((?:1회)?(?:투약량|복용량))((?:1일)?횟수)((?:투약)?일[수분])((?:총|종)투?.*)?$/,
       );
       if (!m) continue;
       const step = (c.x1 - first.x0) / text.length;

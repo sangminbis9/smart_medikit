@@ -280,13 +280,14 @@ export function verifiedStrength(
 export function photoNotes(items: PhotoMedicine[]) {
   return items
     .flatMap(function directions(item) {
+      if (!item.name.trim()) return [];
       const info = [
-        item.frequency && '하루 ' + item.frequency + '회',
-        item.days && item.days + '일분',
+        item.frequency ? '하루 ' + item.frequency + '회' : '횟수 확인 필요',
+        item.days ? item.days + '일분' : '일수 확인 필요',
         item.inferredStrength &&
           '함량 단위 추정(' + item.strength + ') · 원본 확인 필요',
       ].filter(Boolean);
-      return info.length ? [item.name + ' · ' + info.join(' · ')] : [];
+      return [item.name + ' · ' + info.join(' · ')];
     })
     .join('\n');
 }

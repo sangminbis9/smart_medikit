@@ -1,5 +1,13 @@
+import { confirmedSchedule, guideCell } from './photoDirections';
 import { doseTable, tableValues } from './photoTable';
-import { titleBox, strengthBox, tableRules, alignCells } from './photoGrid';
+import {
+  printedRows,
+  missingGuide,
+  titleBox,
+  strengthBox,
+  tableRules,
+  alignCells,
+} from './photoGrid';
 import { createWorker, OEM, PSM, type Line } from 'tesseract.js';
 import workerPath from 'tesseract.js/dist/worker.min.js?url';
 import corePath from 'tesseract.js-core/tesseract-core-lstm.wasm.js?url';
@@ -46,7 +54,11 @@ function splitLine(line: Line): PhotoLine[] {
   }
   // 단어 상자가 줄 밖으로 확장되면 제목 높이와 열 경계가 두 배로 커지는 것을 막는다.
   for (const segment of segments) {
-    if (/^(?:의)?약품명$/.test(segment.text.replace(/\s/g, ''))) {
+    if (
+      /^(?:의)?약품명$/.test(segment.text.replace(/\s/g, '')) ||
+      (segment.y1 - segment.y0 > 1.35 * (line.bbox.y1 - line.bbox.y0) &&
+        /투약량|복용량|캡[슐술슬줄즐]/.test(segment.text.replace(/\s/g, '')))
+    ) {
       segment.y0 = line.bbox.y0;
       segment.y1 = line.bbox.y1;
     }
@@ -124,7 +136,29 @@ export async function readPrescriptionPhoto(
       });
     }
     onReading();
-    const lines = await recognize(canvas, PSM.SPARSE_TEXT);
+    let lines = await recognize(canvas, PSM.SPARSE_TEXT);
+    // 배경이나 표 선 때문에 제목이 사라지면 고대비 사본에서 표 구조를 다시 찾는다.
+    if (!doseTable(lines) && !photoNameColumn(lines)) {
+      const mask = document.createElement('canvas');
+      mask.width = canvas.width;
+      mask.height = canvas.height;
+      try {
+        const ctx = mask.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(canvas, 0, 0);
+          const frame = ctx.getImageData(0, 0, mask.width, mask.height);
+          for (let p = 0; p < frame.data.length; p += 4) {
+            const v = frame.data[p + 1] < 125 ? 0 : 255;
+            frame.data[p] = frame.data[p + 1] = frame.data[p + 2] = v;
+          }
+          ctx.putImageData(frame, 0, 0);
+          lines = await recognize(mask, PSM.SPARSE_TEXT);
+        }
+      } finally {
+        mask.width = 0;
+        mask.height = 0;
+      }
+    }
     const table = doseTable(lines);
     const column = table?.column ?? photoNameColumn(lines);
     if (!column) return [];
@@ -338,6 +372,75 @@ export async function readPrescriptionPhoto(
         return a.line.y0 - b.line.y0;
       });
     }
+    // 표에서는 세 숫자 칸과 같은 높이에 있는 제품명을 한글 전용으로 교차 판독한다.
+    if (table && pixels) {
+      const boxes = printedRows(
+        pixels,
+        left + h * 1.4,
+        column.right,
+        top,
+        top + h * 45,
+        h,
+      ).filter(
+        (b) =>
+          b.x1 - b.x0 > h * 1.4 &&
+          aligned.some(
+            (c) =>
+              c.x0 >= column.right &&
+              c.x0 < table.edges[3] &&
+              /^\d+(?:\.\d+)?$/.test(c.text.trim()) &&
+              Math.abs(c.y0 - b.y0) < h * 0.6,
+          ),
+      );
+      if (boxes.length)
+        await Promise.race([
+          worker.reinitialize('kor', OEM.LSTM_ONLY),
+          failure,
+        ]);
+      for (const box of boxes.slice(0, 30)) {
+        const current = rows.find(
+          (r) => Math.abs(r.line.y0 - box.y0) < h * 0.55,
+        );
+        if (current?.medicine.name && current.line.x0 - box.x0 < h * 0.35)
+          continue;
+        const seen = new Set<string>();
+        for (const scale of [1.5, 2, 1]) {
+          const read = await single(
+            box.x0 - 7,
+            box.y0 - 4,
+            box.x1 + 7,
+            box.y1 + 4,
+            scale,
+          );
+          const line = {
+            ...box,
+            text: read.map((c) => c.text).join(''),
+            confidence: Math.min(...read.map((c) => c.confidence)),
+            words: read.flatMap((c) => c.words ?? [c]),
+          };
+          const next = photoRows([line], column)[0];
+          if (!next?.medicine.name) continue;
+          const name = next.medicine.name;
+          if (
+            current?.medicine.name &&
+            !(
+              name.endsWith(current.medicine.name) &&
+              name.length === current.medicine.name.length + 1
+            )
+          )
+            continue;
+          if (seen.has(name)) {
+            if (current) {
+              current.line = line;
+              current.medicine = next.medicine;
+            } else rows.push(next);
+            break;
+          }
+          seen.add(name);
+        }
+      }
+      rows.sort((a, b) => a.line.y0 - b.line.y0);
+    }
     const first = fillDirections(rows, table ? [] : aligned, top, h);
     const needsGuide =
       !table &&
@@ -399,31 +502,40 @@ export async function readPrescriptionPhoto(
         };
       return other;
     });
+    let koreanOnly = false;
     // 정렬된 복약 열에서 글자가 깨진 셀만 한 줄 판독한다. 보관 행은 대상에서 제외한다.
-    const guides = aligned.filter(function known(c) {
-      return /회\s*\d+\s*일/.test(c.text) && c.x0 >= start;
-    });
     for (const [i, row] of rows.entries()) {
       const item = results[i];
-      if (table || !item.name || item.dose || item.days || item.frequency)
+      if (table || !item.name || (item.dose && item.days && item.frequency))
         continue;
-      const cells = aligned.filter(function same(c) {
-        return (
-          c.band === row.line.band &&
-          c.x0 >= start &&
-          Math.abs(c.y0 - row.line.y0) < h * 0.8 &&
-          !/온|보관|도|°|~/.test(c.text) &&
-          guides.some(function near(g) {
-            return Math.abs(g.x0 - c.x0) < h && Math.abs(g.x1 - c.x1) < 2 * h;
-          })
+      const cell =
+        (pixels &&
+          missingGuide(pixels, row.line, aligned, rules, left, start, h)) ??
+        guideCell(row.line, aligned, start, h) ??
+        guideCell(
+          row.line,
+          [
+            ...extra,
+            ...aligned.filter(function reference(c) {
+              return c.band !== row.line.band;
+            }),
+          ],
+          start,
+          h,
         );
-      });
-      if (cells.length !== 1) continue;
-      const cell = cells[0];
+      if (!cell) continue;
+      if (!koreanOnly) {
+        await Promise.race([
+          worker.reinitialize('kor', OEM.LSTM_ONLY),
+          failure,
+        ]);
+        koreanOnly = true;
+      }
       const [y0, y1] = cell.originalY ?? [cell.y0, cell.y1];
       // 서로 다른 배율에서 완전한 지시가 두 번 일치할 때만 복원한다.
-      const readings = [];
-      for (const scale of [1.5, 2.5, 3]) {
+      const readings: typeof results = [];
+      const texts: string[] = [];
+      for (const scale of [1.5, 2, 2.5, 3]) {
         const read = await single(
           cell.x0 - 4,
           y0 - 4,
@@ -431,32 +543,38 @@ export async function readPrescriptionPhoto(
           y1 + 4,
           scale,
         );
-        const [candidate] = fillDirections(
-          [row],
-          [
-            {
-              ...cell,
-              text: read
-                .map(function text(c) {
-                  return c.text;
-                })
-                .join(''),
-            },
-          ],
-          top,
-          h,
-        );
+        const text = read
+          .map(function part(c) {
+            return c.text;
+          })
+          .join('');
+        texts.push(text);
+        const [candidate] = fillDirections([row], [{ ...cell, text }], top, h);
         if (candidate.dose && candidate.frequency && candidate.days)
           readings.push(candidate);
         if (readings.length === 2) break;
       }
+      const schedule = confirmedSchedule(texts);
+      if (
+        !schedule.days ||
+        !schedule.frequency ||
+        (item.frequency && item.frequency !== schedule.frequency) ||
+        (item.days && item.days !== schedule.days)
+      )
+        continue;
+      results[i] = { ...item, ...schedule };
       if (
         readings.length === 2 &&
-        readings[0].dose === readings[1].dose &&
-        readings[0].frequency === readings[1].frequency &&
-        readings[0].days === readings[1].days
+        readings.every(function agrees(r) {
+          return (
+            r.frequency === schedule.frequency &&
+            r.days === schedule.days &&
+            r.dose === readings[0].dose
+          );
+        }) &&
+        (!item.dose || item.dose === readings[0].dose)
       )
-        results[i] = readings[0];
+        results[i].dose = readings[0].dose;
     }
     // 한글 판독을 모두 끝낸 뒤 숫자가 인쇄된 행의 함량 부분만 영어로 확인한다.
     let english = false;
@@ -538,6 +656,51 @@ export async function readPrescriptionPhoto(
           else if (best.length) initialValues[i][k] = undefined;
         }
       }
+      // 숫자가 빠진 열은 세로로 나열된 숫자를 개별 이미지로 잘라 확인한다.
+      if (pixels)
+        for (const k of [0, 1, 2]) {
+          if (!initialValues.some((v) => !v[k])) continue;
+          const boxes = printedRows(
+            pixels,
+            edges[k],
+            edges[k + 1],
+            top,
+            last + h * 0.12,
+            h,
+          );
+          for (const [i, line] of names.entries()) {
+            if (initialValues[i][k]) continue;
+            const matched = boxes.filter(
+              (b) => Math.abs(b.y0 - line.y0) < h * 0.55,
+            );
+            if (matched.length !== 1) continue;
+            const box = matched[0],
+              seen = new Set<string>();
+            let n = 0;
+            for (const scale of [1, 1.5, 2]) {
+              const read = await single(
+                box.x0 - 5,
+                box.y0 - 5,
+                box.x1 + 5,
+                box.y1 + 5,
+                scale,
+              );
+              if (
+                read.length === 1 &&
+                read[0].confidence >= 75 &&
+                (k === 0
+                  ? /^(?:0|[1-9]\d*)(?:\.\d+)?$/
+                  : /^[1-9]\d{0,2}$/
+                ).test(read[0].text.trim()) &&
+                Number(read[0].text) > 0
+              ) {
+                seen.add(read[0].text.trim());
+                n++;
+              }
+            }
+            if (n >= 2 && seen.size === 1) initialValues[i][k] = [...seen][0];
+          }
+        }
       const values = initialValues;
       for (const [i, item] of results.entries()) {
         if (!item.name) continue;

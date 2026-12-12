@@ -1,3 +1,5 @@
+import { printedRows, missingGuide } from './photoGrid';
+import { confirmedSchedule, guideCell } from './photoDirections';
 import { doseTable, tableValues } from './photoTable';
 import { photoNotes } from './prescriptionPhoto';
 import {
@@ -309,5 +311,90 @@ describe('숫자형 복약 표', function receipt() {
     ).toBe(
       '가상캡슐 · 하루 3회 · 3일분 · 함량 단위 추정(200mg) · 원본 확인 필요',
     );
+  });
+});
+
+// 제형 인식과 메모 생성이 서로 독립적인지 검사한다.
+describe('복약 메모 누락 방지', function notes() {
+  it('판독한 약 이름을 모두 보존하고 누락된 값만 표시한다', function incomplete() {
+    expect(
+      photoNotes([
+        { name: '가상캡슐', strength: '200mg', dose: '1캡슐' },
+        { name: '가상정', strength: '', days: 3 },
+        { name: '', strength: '' },
+      ]),
+    ).toBe(
+      '가상캡슐 · 횟수 확인 필요 · 일수 확인 필요\n가상정 · 횟수 확인 필요 · 3일분',
+    );
+  });
+  it('제형이 깨져도 반복된 횟수와 일수를 복원한다', function partial() {
+    expect(confirmedSchedule(['1캡??씩3회3일분', '3 회 3 일분'])).toEqual({
+      frequency: 3,
+      days: 3,
+    });
+    expect(confirmedSchedule(['3회3일분', '2회3일분'])).toEqual({});
+    expect(confirmedSchedule(['실온 1~30도', '3회3일분'])).toEqual({});
+  });
+  it('인접한 조각만 합쳐 보관 문구는 제외한다', function split() {
+    const cell = guideCell(
+      line('가상캡슐', 90, 100),
+      [
+        line('1정씩3회3일분', 500, 20),
+        line('1캡슐씩', 500, 100),
+        line('3회3일분', 590, 100),
+        line('실온1~30도', 680, 100),
+      ],
+      400,
+      50,
+    );
+    expect(cell).toMatchObject({ x0: 500, x1: 675 });
+  });
+});
+
+// 실제 사진을 보관하지 않고 인쇄 위치만 흉내 내어 누락된 행 복구를 검사한다.
+describe('OCR이 행을 반환하지 않은 경우', function absentRows() {
+  // 빈 종이에 두 줄의 짙은 인쇄 영역을 만든다.
+  function paper() {
+    const width = 500,
+      height = 220;
+    const data = new Uint8ClampedArray(width * height * 4).fill(255);
+    for (const top of [70, 120]) {
+      for (let y = top; y < top + 22; y++) {
+        for (let x = 300; x < 410; x++) data[4 * (y * width + x) + 1] = 0;
+      }
+    }
+    return { width, height, data } as ImageData;
+  }
+  it('행마다 따로 자르고 이웃 약의 숫자는 전달하지 않는다', function recover() {
+    const guide = missingGuide(
+      paper(),
+      line('가상캡슐', 80, 120),
+      [line('1정씩2회7일분', 300, 70)],
+      [],
+      0,
+      260,
+      30,
+    );
+    expect(guide).toMatchObject({ x0: 300, y0: 120, y1: 142, text: '' });
+    expect(printedRows(paper(), 280, 420, 40, 190, 30)).toHaveLength(2);
+  });
+  it('보관 온도만 있으면 복약 열로 판단하지 않는다', function storage() {
+    expect(
+      missingGuide(
+        paper(),
+        line('가상정', 80, 120),
+        [line('실온 1~30도 보관', 300, 70)],
+        [],
+        0,
+        260,
+        30,
+      ),
+    ).toBeUndefined();
+  });
+  it('총투 제목이 종으로 잘려도 마지막 열을 제외한다', function cut() {
+    const table = doseTable([
+      { ...line('투약량 횟수 일수 종', 200, 10), x1: 600 },
+    ]);
+    expect(table?.edges[3]).toBeLessThan(580);
   });
 });

@@ -12,7 +12,10 @@ REGION = "ap-northeast-2"
 OCR_HASH = "84fc7cd0cc7848293a9d7223583bec82b5fda275044b136fb626bd5ff4e0a7db"
 OCR_RECOGNITION_HASH = "bf9e33c045da0afd3e08fbfaeadc66cc2ce8c445a004e7090becfe891ff47aa7"
 ROOT = Path(__file__).resolve().parents[1]
-PACKAGE_OCR_MODULES = ("diagnostics", "image_ocr", "mfds", "pi_package", "recognition", "package_matching")
+PACKAGE_OCR_MODULES = (
+    "diagnostics", "image_ocr", "mfds", "pi_package", "recognition", "package_matching",
+    "package_evidence", "product_index", "bedrock_vision", "hybrid_matching",
+)
 
 
 # 검토한 배포 OCR만 수정하고 알 수 없는 버전은 덮어쓰지 않는다.
@@ -50,6 +53,13 @@ def patch_ocr(source):
 # Pi 메타데이터가 검증된 포장 사진만 새 판독기로 연결한다.
 def patch_package_entrypoint(source):
     if "from medikit_package_ocr.pi_package import PackageReader" in source:
+        if (
+            source.count("_package_reader = PackageReader(_reader)") != 1
+            or source.count("_package_reader.identify(data, api, identify, min_score, event_id, context)") != 1
+            or "bind_pi_event(head, bucket, key, event_id)" not in source
+            or "pi_completed(store, event_id, pi_source)" not in source
+        ):
+            raise ValueError("UNREVIEWED_OCR_VERSION")
         return source
     original = "            result = identify(ocr(data), api, min_score)"
     if source.count(original) != 1 or "pi_source = None" not in source:
@@ -77,6 +87,8 @@ def patch_package_entrypoint(source):
 # 확인된 품목코드는 운영 함수에서 다시 검색하지 않고 기존 상세정보 보완만 적용한다.
 def patch_verified_enrichment(source):
     if "*, verified_product=None):" in source:
+        if "p = verified_product" not in source or "if verified_product is None:" not in source:
+            raise ValueError("UNREVIEWED_OCR_RECOGNITION_VERSION")
         return source
     if hashlib.sha256(source.encode()).hexdigest() != OCR_RECOGNITION_HASH:
         raise ValueError("UNREVIEWED_OCR_RECOGNITION_VERSION")
@@ -111,6 +123,30 @@ def replace_files(original, replacements):
     return result.getvalue()
 
 
+# 내려받은 ZIP의 기존 저장기·라이브러리는 보존하고 Pi 전용 모듈의 문법과 연결을 점검한다.
+def prepare_ocr_files(original, include_package):
+    with zipfile.ZipFile(io.BytesIO(original)) as archive:
+        if len(set(archive.namelist())) != len(archive.namelist()):
+            raise ValueError("DUPLICATE_OCR_ZIP_MEMBER")
+        source = patch_ocr(archive.read("backend/lambda_function.py").decode("utf-8"))
+        replacements = {
+            "backend/lambda_function.py": source.encode("utf-8"),
+            "backend/pi_contract.py": (ROOT / "ocr-lambda/backend/pi_contract.py").read_bytes(),
+        }
+        if include_package:
+            recognition = archive.read("backend/recognition.py").decode("utf-8")
+            replacements["backend/lambda_function.py"] = patch_package_entrypoint(source).encode("utf-8")
+            replacements["backend/recognition.py"] = patch_verified_enrichment(recognition).encode("utf-8")
+            replacements["medikit_package_ocr/__init__.py"] = b""
+            for module in PACKAGE_OCR_MODULES:
+                replacements[f"medikit_package_ocr/{module}.py"] = (
+                    ROOT / "ocr-lambda" / "backend" / f"{module}.py"
+                ).read_bytes()
+    for name, content in replacements.items():
+        compile(content, name, "exec")
+    return replacements
+
+
 # 계정과 변경 전 리비전을 확인하고 비밀 설정·IAM·공개 범위를 그대로 유지한다.
 def deploy(apply=False, activity_only=False, ocr_only=False):
     import boto3
@@ -139,22 +175,7 @@ def deploy(apply=False, activity_only=False, ocr_only=False):
         with urllib.request.urlopen(function["Code"]["Location"], timeout=30) as response:
             original = response.read()
         if name == "inha-capstone-02-ocr":
-            with zipfile.ZipFile(io.BytesIO(original)) as archive:
-                source = archive.read("backend/lambda_function.py").decode("utf-8")
-                if ocr_only:
-                    recognition = archive.read("backend/recognition.py").decode("utf-8")
-            source = patch_ocr(source)
-            replacements = {
-                "backend/lambda_function.py": source.encode("utf-8"),
-                "backend/pi_contract.py": (ROOT / "ocr-lambda/backend/pi_contract.py").read_bytes(),
-            }
-            if ocr_only:
-                replacements["backend/lambda_function.py"] = patch_package_entrypoint(source).encode("utf-8")
-                replacements["backend/recognition.py"] = patch_verified_enrichment(recognition).encode("utf-8")
-                for module in PACKAGE_OCR_MODULES:
-                    replacements[f"medikit_package_ocr/{module}.py"] = (
-                        ROOT / "ocr-lambda" / "backend" / f"{module}.py"
-                    ).read_bytes()
+            replacements = prepare_ocr_files(original, ocr_only)
         elif name == "smart-medikit-read-api":
             replacements = {
                 p: (ROOT / "backend" / p).read_bytes()
@@ -183,6 +204,8 @@ def deploy(apply=False, activity_only=False, ocr_only=False):
         if not path.exists():
             path.write_bytes(original)
             path.chmod(0o600)
+        if path.read_bytes() != original:
+            raise ValueError("DEPLOYMENT_BACKUP_MISMATCH")
         client.update_function_code(
             FunctionName=name, ZipFile=code, RevisionId=config["RevisionId"]
         )

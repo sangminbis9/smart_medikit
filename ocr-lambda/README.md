@@ -1,5 +1,91 @@
 # OCR Lambda
 
+## Pi 포장 하이브리드 식별 (2026-12-12, 운영 미배포)
+
+이 절은 아래 이전판 기록보다 우선한다. **기존 Pi 이벤트와 저장 계약은 유지하고, Bedrock은 기본적으로 끈다.** 운영 Lambda 코드·설정·IAM·데이터는 이번 구현으로 변경하지 않았다.
+
+1. PaddleOCR의 영역별 글자·좌표·방향·점수와 배율별 판독 대안을 메모리에서 비교한다. 가까운 제목 조각과 제형·함량·제조사·포장 수량을 분리한다. `500밀리그람`은 `500mg`과 대조하며 `10정`은 포장 수량으로 처리한다.
+2. 기존 고신뢰 경로로 확정하지 못하면 식약처 색인과 제한된 부분명 조회로 후보를 보완한다. 음절·자모 유사도, 검증된 별칭과 관측 속성으로 상위 5개를 비교한다. 저신뢰 판독은 검색을 돕지만 확정 근거에는 기존 점수 하한 0.9를 적용한다.
+3. 허용된 경우에만 Vision으로 제목과 속성을 다시 읽고 원래 OCR 영역과 대조한다. 유사도나 모델 응답만으로 저장하지 않는다. 공식 API의 전체 검색 결과에서 관측 근거와 일치하는 9자리 `ITEM_SEQ` 하나만 기존 저장 흐름에 전달한다. 충돌·복수 후보·근거 부족은 확인 대기로 남긴다. 식별은 반입·복용 확정과 별개다.
+
+첫 대조에 실패하면 원본에서 넓은 제목 영역 최대 3개를 원근 보정한다. OpenCV로 글자와 바탕을 흑백으로 나누고 밝기 반전 전후에 같은 Paddle 인식기를 재사용한다. 철자 변경은 두 결과가 모두 하한을 넘고 같은 상표를 읽었으며 한 글자만 다르고 숫자·제형·함량·수량이 유지될 때만 대안으로 남긴다. 같은 이미지의 두 판독을 두 개의 독립 증거로 세지 않는다. 인식기 인터페이스가 맞지 않으면 기존 재검출로 복귀한다. 전체 이미지 검출은 최대 4회, 추가 검색은 최대 6개로 기존 사진당 32개 검색어·식약처 64회 요청 한도를 공유한다.
+
+Vision의 철자 교정은 4글자 이상에서 숫자를 유지한 한 글자 차이로 제한한다. 제목의 원본 영역, 제형, 함량 또는 업체가 포장과 일치하고 미확인 필드나 경쟁 제품이 없을 때만 공식 API로 다시 검증한다. `always`는 독립적으로 확정된 건에서도 비교용으로 판독하며 확정값을 모델이 덮어쓰지 않는다. 실시간 전송 승인을 자동으로 추정하지 않으므로 새 Pi 사진은 해시 승인 전에는 Vision을 건너뛴다.
+
+### 식약처 색인 생성과 갱신
+
+`ocr-lambda/`에서 승인된 `MFDS_API_KEY`를 환경변수로 제공한다. 다음 명령은 [식약처 의약품 제품 허가정보](https://www.data.go.kr/data/15095677/openapi.do)의 `getDrugPrdtPrmsnInq08`을 실제 조회한다. 필요한 범위 하나를 선택하고 전체 조회 전에는 이용 한도를 확인한다.
+
+```sh
+python build_product_index.py --output ../local_data/mfds.sqlite3 --name 디아로 --name 타이레놀
+python build_product_index.py --output ../local_data/mfds.sqlite3 --all --max-pages 2000
+```
+
+한 페이지는 최대 100건이며 총 페이지 한도는 기본 50, 최대 2,000이다. 같은 명령으로 다시 만들면 출처·UTC 생성 시각·검색 범위·건수를 기록하고 완성된 파일만 교체한다. 필터 조회는 해당 검색어 범위만 포함한다. 읽기 전용 파일을 별도 배치하고 `OCR_MFDS_INDEX_PATH`를 지정한다. 미설치·손상·만료 시 공식 API 검색으로 복귀한다. `OCR_MFDS_INDEX_MAX_DAYS`는 기본 30일, 허용 범위 1~365일이다. DB와 키는 Git에 넣지 않는다.
+
+### Bedrock 활성화 전 확인
+
+서울에서 호출할 수 있는 이미지 입력용 Converse 프로파일을 AWS 문서에서 확인했다. **학교 계정의 모델 접근 권한과 실제 호출 성공은 미확인**이다. 서울 밖 처리가 허용되지 않으면 두 프로파일 모두 사용하지 않는다.
+
+| `OCR_BEDROCK_MODEL_ID` | `OCR_BEDROCK_APPROVED_SCOPE` | 출력 검증 |
+|---|---|---|
+| `apac.amazon.nova-lite-v1:0` | `apac` | [Nova Lite](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-lite.html)는 프롬프트에 스키마를 제공하고 서버에서 검사 |
+| `global.anthropic.claude-haiku-4-5-20251001-v1:0` | `global` | [Claude Haiku 4.5](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-haiku-4-5.html)는 [Converse JSON Schema](https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html)와 서버 검사 병행 |
+
+- `OCR_BEDROCK_REGION=ap-northeast-2`만 허용한다. `OCR_BEDROCK_POLICY`는 기본 `off`, 승인 후 미확정 건만 보조하는 `fallback`을 권장한다. `always`는 검증된 성공 건도 비교하며 개인정보·시간·예산 제한은 유지한다. 모델 장애가 독립적으로 검증된 성공을 무효화하지 않는다.
+- `OCR_BEDROCK_APPROVED_SHA256`에는 비식별·외부 전송을 사전 검토한 일반약 사진의 SHA-256 소문자 16진수만 쉼표로 구분한다. 미승인 사진, 약봉투·개인정보 징후가 있는 입력은 전송하지 않는다. 원본·OCR·인증정보가 남는 SDK 디버그 및 모델 호출 본문 로깅을 금지한다.
+- [공식 요금](https://aws.amazon.com/bedrock/pricing/)에서 확인한 100만 토큰당 USD 단가를 `OCR_BEDROCK_INPUT_USD_PER_MILLION`, `OCR_BEDROCK_OUTPUT_USD_PER_MILLION`에 각각 설정한다. `OCR_BEDROCK_MAX_USD`는 기본 0.03, 최대 0.10이다. 입력 16,384토큰 추정치와 출력 최대 768토큰으로 사전 검사하며 실제 청구액의 절대 상한을 보장하지 않는다.
+- 판독당 모델 요청 최대 1회, SDK 재시도 없음, 연결 2초·읽기 10초 제한이다. Lambda 잔여 시간이 45초 미만이면 건너뛴다. 원본은 최대 10,000,000바이트, 전송 JPEG는 긴 변 1,280픽셀·1,500,000바이트 이하다. `OCR_DIAGNOSTICS=1`이면 상태·호출 수·시간·크기·토큰·추정 비용을 기록한다.
+- 관리자가 서울 리전의 프로파일과 모델 접근, 목적지 정책, SDK의 Converse 지원을 확인한다. 실행 역할에는 승인된 프로파일 ARN과 필요한 기반 모델 ARN에만 `bedrock:InvokeModel`을 허용한다. 기반 모델에는 `bedrock:InferenceProfileArn` 조건을 건다. [APAC](https://docs.aws.amazon.com/bedrock/latest/userguide/geographic-cross-region-inference.html)은 출발·모든 목적지 모델, [Global](https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html)은 출발 리전·글로벌 모델 ARN을 확인한다. 권한·구독 변경은 별도 승인 사항이다.
+
+#### 승인된 환경에서의 사전 점검
+
+관리 담당자가 [추론 프로파일](https://docs.aws.amazon.com/cli/latest/reference/bedrock/get-inference-profile.html), [계정별 모델 접근](https://docs.aws.amazon.com/cli/latest/reference/bedrock/get-foundation-model-availability.html), [호출 본문 로깅](https://docs.aws.amazon.com/cli/latest/reference/bedrock/get-model-invocation-logging-configuration.html)을 읽기 전용으로 확인한다. 예시는 Nova Lite이며 Claude 시험 시 프로파일과 기반 모델을 함께 교체한다.
+
+```sh
+aws bedrock get-inference-profile --region ap-northeast-2 --inference-profile-identifier apac.amazon.nova-lite-v1:0 --query status
+aws bedrock get-foundation-model-availability --region ap-northeast-2 --model-id amazon.nova-lite-v1:0 --query '[authorizationStatus,agreementAvailability.status,entitlementAvailability,regionAvailability]'
+aws bedrock get-model-invocation-logging-configuration --region ap-northeast-2 --query 'loggingConfig.[textDataDeliveryEnabled,imageDataDeliveryEnabled]'
+```
+
+위 조회 권한은 관리용이며 실행 역할에 추가할 필요가 없다. 한 리전의 조회 결과만으로 교차 리전 권한이나 실제 호출 가능 여부를 판단하지 않는다. 로그에 본문이 남거나 허용 범위를 검증하지 못하면 비활성화한다. 로컬에서는 boto3와 botocore 1.44.23의 Converse 입력 형태를 검증했다. 운영 SDK·PaddleX의 버전과 접근 권한은 별도 확인한다.
+
+### 동일 사진 비교와 배포 준비
+
+`OCR_MODEL_DIR`의 `det/`, `rec/`에 로컬 모델을 준비한다. `labels.json`은 사진별 상대 경로 `image`, 원본 `sha256`, 검증된 9자리 문자열 `item_seq`(확인 대기 대상은 `null`), 인쇄 상표 `title`, 확인 출처 `source`를 담은 배열이다. `official.json`은 별도 검증한 공식 응답 배열로 `ITEM_SEQ`, `ITEM_NAME`, `ENTP_NAME`과 확인한 경우의 `ITEM_INGR_NAME` 또는 `ingredients`를 담는다. 정답 외에 혼동 가능한 품목도 포함한다.
+
+```sh
+python evaluate_packages.py ../local_data/ocr_eval/labels.json --catalog ../local_data/ocr_eval/official.json
+```
+
+기본은 로컬 목록으로 `baseline`과 `fuzzy`를 비교한다. 실제 API의 전체 품목 범위·페이지 동작은 재현하지 않는다. 별도 승인 후 `--catalog 파일`을 `--live-mfds`로 바꾸면 식약처를 실시간 조회한다. `--vision-policy fallback` 또는 `--vision-policy always`를 추가하면 `vision`과 `hybrid`도 비교하며 과금될 수 있다. 라이브 평가는 최대 10장이다. `--modes`로 대상을 좁힐 수 있다. 모델이 검증 가능한 응답을 반환하지 않으면 Vision 개선량은 `null`이다.
+
+저장소 루트에서 `python backend/deploy_pipeline_fixes.py --ocr-only`로 AWS의 기존 ZIP을 읽어 패치를 사전 검증한다. 색인·SDK·환경변수·IAM은 이 명령으로 설정되지 않는다. 적용 전에는 관리자와 함께 기존 버전 또는 접근 제한된 백업에서 코드와 설정 모두 복구할 수 있는지 확인한다. 적용 코드는 기존 ZIP을 리비전별로 백업·대조하며 설정 원문은 복사하지 않는다. 코드 적용은 별도 승인 후 진행한다. 이번 검증은 모의 ZIP에서 모듈 로딩·기존 저장기 보존·중복 패치·버전 불일치 차단까지 확인했다. 현재 운영 ZIP과 설정의 차이, 백업 및 복구 상태는 미확인이다.
+
+### 실물 시험 (2026-12-12)
+
+S3의 서로 다른 포장 3장에서 인쇄 이름과 공개 품목 정보를 사람이 대조했다. 정답은 [후시딘연고](https://nedrug.mfds.go.kr/pbp/CCBBB01/getItemDetail?itemSeq=197900171), [화이투벤큐플러스연질캡슐](https://nedrug.mfds.go.kr/pbp/CCBBB01/getItemDetail?itemSeq=202300071), [디퓨탭서방정](https://www.health.kr/drug/A11ADDDDD0110)이다. 디퓨탭은 약학정보원에 수록된 코드로 확인했다. 원본·정답표는 배포하지 않는다.
+
+Windows CPU에서 Python 3.12, PaddleOCR 3.4.1, PP-OCRv5 mobile 검출기와 한국어 인식기를 실제 실행했다. 식약처 실시간 API 키가 없어 위 자료와 유사·취하 품목 등 13건으로 구성한 로컬 목록으로 조회를 재현했다. 실시간 전체 허가목록의 성능은 미측정이다. 기존 방식은 저장소 Pi 판독의 재현 경로이며 운영 ZIP 실측이 아니다.
+
+| 측정 항목 | 기존 방식 | 재판독·다중 후보·유사 검색 |
+|---|---:|---:|
+| 최초 OCR 한 영역의 상표 완전 일치 | 0/3 | 0/3 |
+| 후보 1순위 / 상위 5개에 정답 포함 | 0/3 · 1/3 | 3/3 · 3/3 |
+| 정확히 확정 / 전체 | 0/3 | 2/3 |
+| 정확히 확정 / 자동 확정 | 0/1 | 2/2 |
+| 잘못 확정 / 전체 | 1/3 | 0/3 |
+| 확인 대기 / 전체 | 2/3 | 1/3 |
+| 평균 / P95 | 12.55초 · 22.40초 | 10.79초 · 23.21초 |
+
+기존 방식에 순위가 없어 기존 경로와 즉시 확정 경로는 선택 코드를 먼저 놓고 남은 품목은 조회 순서로 집계한다. 검색 보완 경로만 유사도 순위를 쓴다. 모델 적재 시간은 제외했다. P95는 표본이 3장이어서 최댓값이며 이번 실행에서는 0.81초 늘었다. 후시딘과 디퓨탭은 흑백 재판독으로 복구했고 화이투벤은 세부 제품 구분 근거가 부족해 보류했다. 재판독을 조정할 때 사용한 사진으로 다시 측정했으므로 독립 평가가 아니다.
+
+타이레놀정 500mg은 [이전 품목](https://nedrug.mfds.go.kr/pbp/CCBBB01/getItemDetail?itemSeq=199303108)과 [별도 허가 품목](https://nedrug.mfds.go.kr/pbp/CCBBB01/getItemDetail?itemSeq=202106092)을 구별할 업체·바코드가 사진 전면에서 확인되지 않아 정답 코드 통계에서 제외했다. 같은 포장을 여러 거리와 각도에서 촬영한 7장은 두 방식 모두 7장에 현행 코드 후보가 포함됐고 7장 모두 확인 대기였다. 같은 사진의 동일한 판독 입력은 메모리에서 공유했으며 이 반복 시험은 위 처리 시간에 포함하지 않았다. 실제 코드 판별에는 측면 바코드나 업체 등 독립된 근거가 더 필요하다.
+
+Bedrock 실호출은 장당 0회, 추정 호출비는 0달러다. 모델별 한국어 정확도·시간·비용과 전체 호출 대비 선택 호출의 개선 폭은 미측정이다. 가상 응답으로 두 모델 요청 형식, 철자 교정, 허위 필드 거부, 권한·시간·가격 제한과 장애 복귀를 검사했다. 디아로펀→디아로펜, 크림·겔 경쟁, 가린 이름, 분리된 수량·함량, 약봉투 등의 예외는 합성 입력으로 시험했다. 다음 검증에는 별도 촬영한 미사용 사진과 실시간 식약처 조회가 필요하다.
+
+## 이전 구현과 배포 기록
+
 > **운영 배포 경계 (2026-11-12):** 이 폴더의 전체 OCR 구현과 운영 Lambda ZIP은 서로 다르다. 운영에는 기존 제품 저장·의존성을 유지하고 `backend/pi_contract.py` 호환 어댑터와 진입점 패치만 적용했다. `hardware/pi` 세션의 동일 event_id 인식 결과는 별도 capture Lambda가 이동 결과와 결합한다. S3부터의 합성 검증과 실물 Pi 미검증 범위는 [종단 점검](../docs/PIPELINE_AUDIT.md)을 따른다. 아래 기존 OCR 구현 설명과 당시 미연결 기록을 운영 ZIP 전체가 배포되었다는 뜻으로 해석하지 않는다.
 
 > **2026-11-20 경로 호환 배포:** 운영 `inha-capstone-02-ocr`의 Pi 어댑터가 `ocr-input/YYYYMMDD_HHMMSS_<session_id>_package.jpg`와 기존 `ocr-input/<session_id>/package.jpg`를 모두 허용하도록 경로 검사만 갱신했다. 세션 메타데이터 검증은 유지한다. 운영 배포 후 새 사진으로 OCR 성공까지는 아직 확인하지 않았다.

@@ -12,6 +12,8 @@ from urllib.parse import unquote_plus
 
 from backend.diagnostics import Diagnostics, event_reference
 from backend.image_ocr import ImageError, PaddleReader
+from backend.pi_contract import bind_pi_event
+from backend.pi_package import PackageReader
 from backend.recognition import (
     MfdsClient,
     RecognitionError,
@@ -23,6 +25,41 @@ from backend.storage import DynamoStore
 
 LOGGER = logging.getLogger(__name__)
 _reader = PaddleReader()
+
+
+# 저장소의 원자적 저장기에는 검증한 포장 한 개와 실제 OCR 관측값만 전달한다.
+def identify_pi_package(data, ocr, api, min_score, diagnostics, context):
+    metrics = {}
+    reader = ocr if isinstance(ocr, PackageReader) else PackageReader(ocr)
+    medicine = reader.match_package(data, api, min_score, diagnostics, context, metrics=metrics)
+    witness = metrics["observed"]
+    medicine.pop("observed_pack_sizes", None)
+    quantities = witness["quantities"]
+    quantity = next(iter(quantities)) if len(quantities) == 1 else None
+    enrich_medicines([medicine], api, diagnostics=diagnostics)
+    return {
+        "processing_status": "COMPLETED",
+        "recognition_status": "SUCCEEDED",
+        "ocr_status": "SUCCEEDED",
+        "extraction_status": "SUCCEEDED",
+        "matching_status": "SUCCEEDED",
+        "prescription_status": "NOT_EVALUATED",
+        "medicines": [medicine],
+        "items": [
+            {
+                "cell_index": 0,
+                "box": witness["box"],
+                "recognition_status": "SUCCEEDED",
+                "product_code": medicine["product_code"],
+                "name_score": witness["score"],
+                "package_quantity": {"value": quantity[0], "unit": quantity[1]}
+                if quantity
+                else None,
+                "package_size": witness["package_size"],
+            }
+        ],
+        "retryable": False,
+    }
 
 
 # 예외·OCR 원문·객체 경로 없이 이벤트와 실패 단계·고정 코드만 기록한다.
@@ -95,6 +132,12 @@ def process_records(
             body = response["Body"]
             try:
                 metadata = response.get("Metadata", {})
+                pi_source = None
+                if "session-id" in metadata and "event-id" in metadata:
+                    try:
+                        _, pi_source = bind_pi_event(response, bucket, key, event_id)
+                    except ValueError:
+                        raise RecognitionError("input", "PI_SOURCE_MISMATCH") from None
                 explicit_id = metadata.get("event-id", metadata.get("event_id"))
                 if explicit_id is not None:
                     if not isinstance(explicit_id, str) or not re.fullmatch(
@@ -147,11 +190,16 @@ def process_records(
             diagnostics.started(min_score)
             if isinstance(api, MfdsClient):
                 api.begin_event(context, diagnostics)
-            cells = (
-                ocr(data, diagnostics=diagnostics) if isinstance(ocr, PaddleReader) else ocr(data)
-            )
-            stage = "extraction"
-            result = identify(cells, api, min_score, diagnostics=diagnostics)
+            if pi_source and isinstance(ocr, PaddleReader):
+                if isinstance(api, MfdsClient):
+                    api.reserve_seconds = 30
+                result = identify_pi_package(data, ocr, api, min_score, diagnostics, context)
+            else:
+                cells = (
+                    ocr(data, diagnostics=diagnostics) if isinstance(ocr, PaddleReader) else ocr(data)
+                )
+                stage = "extraction"
+                result = identify(cells, api, min_score, diagnostics=diagnostics)
             for medicine in result["medicines"]:
                 if medicine["ingredients_error_code"]:
                     log_failure(event_id, "ingredients", medicine["ingredients_error_code"])

@@ -227,6 +227,9 @@ def validate_product_info(info):
 
 
 class MfdsClient:
+    # 공식 품목 허가 목록은 관측한 상표 일부로도 조회할 수 있다.
+    supports_partial_search = True
+
     # 공식 포털의 08 오퍼레이션을 사용하며 인증키는 실행 환경에서만 받는다.
     def __init__(
         self,

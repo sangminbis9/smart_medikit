@@ -481,6 +481,18 @@ def vertical_english(line):
     )
 
 
+# 재판독으로 함량·제형·제품 번호를 바꾸지 않고 한 음절 차이의 상표 대안만 허용한다.
+def _same_title_attributes(original, alternative):
+    old, new = name_fields(original), name_fields(alternative)
+    left, right = old["name"], new["name"]
+    return (
+        len(left) == len(right) >= 3
+        and sum(x != y for x, y in zip(left, right)) == 1
+        and re.findall(r"\d+", left) == re.findall(r"\d+", right)
+        and all(old[k] == new[k] for k in ("form", "strengths", "quantities"))
+    )
+
+
 class PaddleReader:
     # 모델은 컨테이너에 미리 포함하고 워밍 실행 동안 한 번만 초기화한다.
     def __init__(self):
@@ -609,6 +621,76 @@ class PaddleReader:
         except (KeyError, TypeError, ValueError, IndexError):
             raise ImageError("OCR_OUTPUT_INVALID") from None
         return lines
+
+    # 이미 검출한 제목 사각형만 원근 보정한 뒤 밝은 글자와 어두운 글자를 따로 읽는다.
+    def reread_package_titles(self, image, lines, minimum):
+        import cv2
+        import numpy as np
+
+        pipeline = getattr(self.engine, "paddlex_pipeline", None)
+        recognizer = getattr(getattr(pipeline, "_pipeline", pipeline), "text_rec_model", None)
+        if not callable(recognizer):
+            return []
+        crops, targets = [], []
+        for part in sorted(lines, key=region_area, reverse=True):
+            if not part.get("quad") or not candidate_name(part["text"]):
+                continue
+            quad = np.asarray(part["quad"], dtype=np.float32)
+            w, h = np.linalg.norm(quad[0] - quad[1]), np.linalg.norm(quad[1] - quad[2])
+            if w < 24 or h < 12 or w < h or h < image.shape[0] * 0.035:
+                continue
+            scale = min(1, 960 / w, 256 / h)
+            width, height = round(w * scale), round(h * scale)
+            if min(width, height) < 8:
+                continue
+            dest = np.float32([[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]])
+            crop = cv2.warpPerspective(
+                image,
+                cv2.getPerspectiveTransform(quad, dest),
+                (width, height),
+                borderMode=cv2.BORDER_REPLICATE,
+            )
+            gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+            ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)[1]
+            positive = cv2.cvtColor(ink, cv2.COLOR_GRAY2BGR)
+            crops.extend([positive, cv2.bitwise_not(positive)])
+            targets.append(part)
+            if len(targets) == 3:
+                break
+        if not targets:
+            return []
+        try:
+            results = list(recognizer(crops))
+        except Exception:
+            # 선택적 인식기 호출이 지원되지 않으면 기존 확대 경로를 유지한다.
+            return []
+        if len(results) != len(crops):
+            return []
+        extra = []
+        for index, original in enumerate(targets):
+            variants = {}
+            for result in results[2 * index : 2 * index + 2]:
+                try:
+                    text, confidence = result["rec_text"], float(result["rec_score"])
+                except (KeyError, ValueError, TypeError, IndexError):
+                    continue
+                if (
+                    not isinstance(text, str)
+                    or not minimum <= confidence <= 1
+                    or not candidate_name(text)
+                ):
+                    continue
+                variants.setdefault(normalize_name(text), []).append((text, confidence))
+            # 다른 철자는 양쪽 극성이 모두 같은 판독일 때에만 공식 대조용 대안으로 추가한다.
+            for key, values in variants.items():
+                if key == normalize_name(original["text"]):
+                    if original["score"] >= minimum:
+                        continue
+                elif len(values) != 2 or not _same_title_attributes(original["text"], key):
+                    continue
+                text, confidence = min(values, key=itemgetter(1))
+                extra.append({**original, "text": text, "score": confidence})
+        return extra
 
     # 포장 전체 판독이 약하면 큰 제목과 오른쪽 제형을 포함해 한 번만 확대한다.
     def refine_package_cells(self, image, lines, diagnostics=None):

@@ -1,9 +1,15 @@
 """순서·지연·복구·배포 호환과 수량 연결의 회귀를 검사한다."""
 
+import hashlib
+import importlib
+import io
+import sys
+import zipfile
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
+import deploy_pipeline_fixes as deploy
 import pytest
 from activity_api import ApiError, confirm_initial
 from capture_events import apply_late_position, list_reviews, reconcile, resolve_review
@@ -356,3 +362,128 @@ def test_package_search_module_is_in_deployment_bundle():
     from deploy_pipeline_fixes import PACKAGE_OCR_MODULES
 
     assert 'package_matching' in PACKAGE_OCR_MODULES
+
+
+# 실제 배포 소스 없이 기존 치환 대상의 들여쓰기와 함수 호출 형태만 재현한다.
+@pytest.fixture
+def reviewed_ocr_zip(monkeypatch):
+    entry = """from backend.storage import DynamoStore
+from backend.recognition import identify
+PaddleReader = object
+_reader = PaddleReader()
+
+# 기존 이벤트 처리 모양을 재현한다.
+def process(records):
+    for record in records:
+        try:
+            previous = store.failure_snapshot(event_id)
+            result = identify(ocr(data), api, min_score)
+            store.save_result(event_id, result, checked_at, previous)
+        except ValueError:
+            raise
+""".encode()
+    recognition = """# 기존 품목 조회 위치를 재현한다.
+def identify(cells, api, min_score=0.9):
+    for cell in cells:
+        item = {}
+        if cell:
+            item, p = resolve_product(cell, api, min_score, search_results)
+            return item
+""".encode()
+    # 시험 동안만 합성 파일의 해시를 검토된 버전으로 간주한다.
+    monkeypatch.setattr(deploy, "OCR_HASH", hashlib.sha256(entry).hexdigest())
+    monkeypatch.setattr(deploy, "OCR_RECOGNITION_HASH", hashlib.sha256(recognition).hexdigest())
+    return deploy.replace_files(
+        _empty_zip(),
+        {
+            "backend/__init__.py": b"",
+            "backend/lambda_function.py": entry,
+            "backend/recognition.py": recognition,
+            "backend/storage.py": b"DynamoStore = object\n",
+            "other.bin": b"\x00\xff\x80",
+        },
+    )
+
+
+# 디스크나 AWS 접근 없이 시험 ZIP의 시작 바이트열을 만든다.
+def _empty_zip():
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w"):
+        pass
+    return stream.getvalue()
+
+
+# 원래 ZIP에 없는 소스 경로를 참조하지 않고도 Pi 전용 모듈과 기존 진입점이 연결된다.
+def test_ocr_zip_imports_and_keeps_original_storage(reviewed_ocr_zip, tmp_path, monkeypatch):
+    replacements = deploy.prepare_ocr_files(reviewed_ocr_zip, include_package=True)
+    payload = deploy.replace_files(reviewed_ocr_zip, replacements)
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        assert archive.testzip() is None
+        assert len(archive.namelist()) == len(set(archive.namelist()))
+        assert archive.read("backend/storage.py") == b"DynamoStore = object\n"
+        assert archive.read("other.bin") == b"\x00\xff\x80"
+    # 이미 패치한 ZIP을 다시 준비해도 중복 분기·모듈이 생기지 않는다.
+    assert deploy.prepare_ocr_files(payload, include_package=True) == replacements
+    path = tmp_path / "synthetic-ocr.zip"
+    path.write_bytes(payload)
+    monkeypatch.syspath_prepend(str(path))
+    # 다른 테스트가 미리 불러온 모듈로 배포 구성 누락을 가리지 않는다.
+    with patch.dict(sys.modules):
+        for name in tuple(sys.modules):
+            if name.partition(".")[0] in {"backend", "medikit_package_ocr"}:
+                del sys.modules[name]
+        entry = importlib.import_module("backend.lambda_function")
+        assert entry._package_reader.legacy_reader is entry._reader
+        for module in deploy.PACKAGE_OCR_MODULES:
+            loaded = importlib.import_module(f"medikit_package_ocr.{module}")
+            assert loaded.__file__.startswith(str(path))
+        item = entry.identify([{"lines": []}], None, verified_product={"ITEM_SEQ": "900000001"})
+        assert item == {"recognition_status": "SUCCEEDED", "product_code": "900000001"}
+
+
+# 호환 어댑터만 준비하면 기존 품목 조회 모듈과 본문은 교체하지 않는다.
+def test_ocr_zip_without_package_keeps_legacy_matcher(reviewed_ocr_zip):
+    replacements = deploy.prepare_ocr_files(reviewed_ocr_zip, include_package=False)
+    assert set(replacements) == {"backend/lambda_function.py", "backend/pi_contract.py"}
+    assert b"bind_pi_event(head, bucket, key, event_id)" in replacements["backend/lambda_function.py"]
+    assert b"result = identify(ocr(data), api, min_score)" in replacements["backend/lambda_function.py"]
+
+
+# 진입점이나 허가정보 모듈이 검토한 버전과 다르면 파일 치환을 차단한다.
+@pytest.mark.parametrize(
+    "member,code",
+    [
+        ("backend/lambda_function.py", "UNREVIEWED_OCR_VERSION"),
+        ("backend/recognition.py", "UNREVIEWED_OCR_RECOGNITION_VERSION"),
+    ],
+)
+def test_ocr_zip_rejects_changed_source(reviewed_ocr_zip, member, code):
+    changed = deploy.replace_files(reviewed_ocr_zip, {member: b"unreviewed = True\n"})
+    with pytest.raises(ValueError, match=code):
+        deploy.prepare_ocr_files(changed, include_package=True)
+
+
+# 이전 패치의 표식만 있고 검증·중복 확인이 사라진 ZIP도 재배포 대상으로 인정하지 않는다.
+@pytest.mark.parametrize(
+    "member,marker",
+    [
+        ("backend/lambda_function.py", b"pi_completed(store, event_id, pi_source)"),
+        ("backend/recognition.py", b"if verified_product is None:"),
+    ],
+)
+def test_ocr_zip_rejects_partial_patch(reviewed_ocr_zip, member, marker):
+    files = deploy.prepare_ocr_files(reviewed_ocr_zip, include_package=True)
+    assert files[member].count(marker) == 1
+    files[member] = files[member].replace(marker, b"if False:" if b"if " in marker else b"False")
+    changed = deploy.replace_files(reviewed_ocr_zip, files)
+    with pytest.raises(ValueError, match="UNREVIEWED_OCR"):
+        deploy.prepare_ocr_files(changed, include_package=True)
+
+
+# 같은 경로에 내용이 다른 파일을 넣어 검토 대상을 바꾸는 ZIP은 거부한다.
+def test_ocr_zip_rejects_duplicate_members(reviewed_ocr_zip):
+    payload = io.BytesIO(reviewed_ocr_zip)
+    with zipfile.ZipFile(payload, "a") as archive, pytest.warns(UserWarning, match="Duplicate name"):
+        archive.writestr("backend/storage.py", b"unreviewed = True\n")
+    with pytest.raises(ValueError, match="DUPLICATE_OCR_ZIP_MEMBER"):
+        deploy.prepare_ocr_files(payload.getvalue(), include_package=True)

@@ -256,7 +256,8 @@ class PackageMatcher:
                 not isinstance(row, dict)
                 or not isinstance(row.get("ITEM_NAME"), str)
                 or not row["ITEM_NAME"].strip()
-                or not re.fullmatch(r"\d{9}", str(row.get("ITEM_SEQ", "")))
+                or not re.fullmatch(r"[0-9]{9}", str(row.get("ITEM_SEQ", "")))
+                or (row.get("ENTP_NAME") is not None and not isinstance(row["ENTP_NAME"], str))
             ):
                 raise RecognitionError("matching", "API_PRODUCT_SCHEMA_INVALID")
             code = str(row["ITEM_SEQ"])
@@ -491,6 +492,10 @@ class PackageMatcher:
             error.can_recheck = True
             raise error
         row, fields = found
+        return self.medicine(row, fields, lines)
+
+    # 기존 판독과 다중 가설 대조가 같은 공식 필드와 포장 수량 형식을 사용한다.
+    def medicine(self, row, fields, lines):
         if not fields["form"] or len(fields["strengths"]) > 1:
             raise RecognitionError("validation", "REQUIRED_PRODUCT_FIELDS_MISSING")
         form = fields["form"]

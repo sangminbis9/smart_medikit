@@ -186,3 +186,18 @@ export function nameBoundary(
     ),
   );
 }
+
+// 같은 인쇄 행 끝의 독립 함량 상자가 하나일 때만 재판독 근거로 사용한다.
+export function detachedStrength(row: PhotoLine, cells: PhotoLine[]) {
+  const h = row.y1 - row.y0;
+  const candidates = cells.filter(function trailing(cell) {
+    return (
+      cell.confidence >= 85 &&
+      cell.x0 >= row.x0 + h * 1.5 &&
+      Math.abs(cell.x1 - row.x1) < h * 0.25 &&
+      Math.abs(cell.y0 + cell.y1 - row.y0 - row.y1) < h * 0.6 &&
+      /^\d+(?:\.\d+)?(?:mg|mcg|ml|g|μg|iu|%)$/i.test(cell.text.trim())
+    );
+  });
+  return candidates.length === 1 ? candidates[0] : undefined;
+}

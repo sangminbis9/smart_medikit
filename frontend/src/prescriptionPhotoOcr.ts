@@ -1,5 +1,6 @@
 import { confirmedSchedule, guideCell } from './photoDirections';
 import {
+  detachedStrength,
   nameBoundary,
   capsuleCandidate,
   numericRowStarts,
@@ -143,6 +144,48 @@ export async function readPrescriptionPhoto(
     }
     onReading();
     let lines = await recognize(canvas, PSM.SPARSE_TEXT);
+    // 영수증 안내문과 옆 봉투가 표 제목과 합쳐지면 중앙 영역만 원래 좌표로 재판독한다.
+    if (
+      !doseTable(lines) &&
+      !photoNameColumn(lines) &&
+      canvas.height > canvas.width
+    ) {
+      const region = document.createElement('canvas');
+      region.width = canvas.width;
+      region.height = canvas.height;
+      try {
+        const ctx = region.getContext('2d');
+        if (ctx) {
+          const x = Math.floor(canvas.width * 0.155);
+          const y = Math.floor(canvas.height * 0.285);
+          const w = Math.floor(canvas.width * 0.76);
+          const h = Math.round(canvas.height * 0.19);
+          ctx.fillStyle = '#fff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(canvas, x, y, w, h, x, y, w, h);
+          const image = ctx.getImageData(x, y, w, h);
+          for (let i = 0; i < image.data.length; i += 4) {
+            const value = Math.min(255, image.data[i + 1] * 1.6);
+            image.data[i] = image.data[i + 1] = image.data[i + 2] = value;
+          }
+          ctx.putImageData(image, x, y);
+          const retry = await recognize(region, PSM.SPARSE_TEXT);
+          const detected = doseTable(retry);
+          if (
+            detected &&
+            numericRowStarts(
+              retry,
+              detected.edges,
+              detected.column.top,
+              detected.column.height,
+            ).length >= 2
+          )
+            lines = retry;
+        }
+      } finally {
+        region.width = region.height = 0;
+      }
+    }
     // 배경이나 표 선 때문에 제목이 사라지면 고대비 사본에서 표 구조를 다시 찾는다.
     if (!doseTable(lines) && !photoNameColumn(lines)) {
       const mask = document.createElement('canvas');
@@ -830,6 +873,17 @@ export async function readPrescriptionPhoto(
           .replace(/\s/g, '')
           .slice(item.name.length);
         if (!/^\d/.test(suffix)) continue;
+        // 원래 행에서 분리된 함량은 이름 재판독의 숫자와 일치할 때만 채택한다.
+        if (table) {
+          const unit = detachedStrength(row.line, source);
+          if (unit)
+            item.strength = verifiedStrength(
+              unit.text,
+              unit.confidence,
+              suffix,
+            );
+          if (item.strength) continue;
+        }
         for (const alternative of [0, 1, 2]) {
           const box = strengthBox(
             pixels,

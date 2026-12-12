@@ -2,6 +2,7 @@ import { printedRows, missingGuide } from './photoGrid';
 import { confirmedSchedule, guideCell } from './photoDirections';
 import {
   capsuleCandidate,
+  detachedStrength,
   nameBoundary,
   numericRowStarts,
   doseTable,
@@ -467,4 +468,17 @@ describe('약품명 왼쪽 경계', function leftEdge() {
       expect(photoRows(cells, table.column)).toHaveLength(3);
     },
   );
+});
+
+// 이름 복구 과정에서 다른 줄의 숫자나 단위 없는 숫자를 함량으로 채택하지 않는다.
+it('같은 약 이름 끝에 분리된 명확한 함량만 대조한다', () => {
+  const row = { ...line('테스트정', 10, 100), x1: 210 };
+  const unit = line('50mg', 125, 100);
+  expect(detachedStrength(row, [unit, line('10mg', 125, 130)])).toBe(unit);
+  expect(
+    detachedStrength(row, [unit, line('500mg', 125, 100)]),
+  ).toBeUndefined();
+  expect(
+    detachedStrength(row, [line('7', 125, 100), line('50mg', 125, 100, 41)]),
+  ).toBeUndefined();
 });

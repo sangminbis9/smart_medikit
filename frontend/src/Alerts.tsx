@@ -124,7 +124,8 @@ export default function Alerts({ kit }: { kit: Medkit }) {
         )}
       </div>
       {!kit.demo && filter !== '주의정보' && history.length > 0 && (
-        <div className="notice-list section-gap">
+        <div className="notice-list notice-history section-gap">
+          {/* 알림 종류와 시각 사이에 원문을 줄이지 않고 표시한다. */}
           {history.map(function historyCard(item) {
             const registration = item.kind === 'INITIAL_REGISTRATION';
             const destination = registration
@@ -132,20 +133,22 @@ export default function Alerts({ kit }: { kit: Medkit }) {
               : `/schedule?out_event=${encodeURIComponent(item.target)}`;
             return (
               <Link className="notice-card" key={item.id} to={destination}>
-                <span className="flex items-center justify-between gap-3">
-                  <Badge tone="amber">
-                    {registration ? '등록 확인' : '복용 확인'}
-                  </Badge>
-                  {item.occurredAt && (
-                    <small>{timeLabel(item.occurredAt)}</small>
-                  )}
+                <Badge tone="amber">
+                  {registration ? '등록 확인' : '복용 확인'}
+                </Badge>
+                <span className="notice-message">
+                  <strong>
+                    {registration
+                      ? '처음 등록된 약입니다'
+                      : `${item.medicineName || '꺼낸 약'}을 복용/사용하셨나요?`}
+                  </strong>
+                  {registration && <span>기본 정보를 입력해주세요.</span>}
                 </span>
-                <strong>
-                  {registration
-                    ? '처음 등록된 약입니다'
-                    : `${item.medicineName || '꺼낸 약'}을 복용/사용하셨나요?`}
-                </strong>
-                {registration && <p>기본 정보를 입력해주세요.</p>}
+                {item.occurredAt && (
+                  <time dateTime={item.occurredAt}>
+                    {timeLabel(item.occurredAt)}
+                  </time>
+                )}
               </Link>
             );
           })}

@@ -1514,22 +1514,47 @@ small,
 .notice-list {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
 }
 .notice-card {
   background: white;
   border: 1px solid #dfe6e0;
-  border-radius: 20px;
-  padding: 20px;
+  border-radius: 12px;
+  padding: 12px 16px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 5px;
   text-align: left;
-  min-height: 180px;
+  overflow-wrap: anywhere;
 }
 .notice-card strong {
-  font-size: 18px;
-  line-height: 28px;
+  font-size: 15px;
+  line-height: 22px;
+}
+.notice-card .badge {
+  padding: 2px 8px;
+}
+.notice-history .notice-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 12px;
+  min-height: 52px;
+}
+.notice-message {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 8px;
+}
+.notice-message > span,
+.notice-card time {
+  font-size: 13px;
+  line-height: 20px;
+  color: #63736c;
+}
+.notice-card time {
+  font-variant-numeric: tabular-nums;
 }
 .notice-card p,
 .notice-detail > p {
@@ -2200,11 +2225,18 @@ input[type='radio'] {
     line-height: 18px;
   }
   .notice-card {
-    min-height: 156px;
-    padding: 16px;
+    padding: 10px 12px;
   }
   .notice-card strong {
-    font-size: 16px;
+    font-size: 14px;
+    line-height: 20px;
+  }
+  .notice-history .notice-card {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .notice-message {
+    grid-column: 1 / -1;
+    grid-row: 2;
   }
   .notice-detail {
     position: static;

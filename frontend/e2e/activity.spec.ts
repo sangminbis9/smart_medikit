@@ -1,6 +1,73 @@
 import { test, expect } from '@playwright/test';
 import { packageSchema } from '../src/data';
 
+// 알림을 작게 표시해도 긴 약품명과 두 가지 이동 경로를 보존한다.
+test('알림 카드 높이와 줄바꿈', async function compactHistory({
+  page,
+  isMobile,
+}) {
+  if (isMobile) await page.setViewportSize({ width: 320, height: 700 });
+  const medicineName = '긴이름확인용합성약품'.repeat(5);
+  // 재고와 별개인 알림 이력만 합성한다.
+  await page.route('**/api/**', async function inventory(route) {
+    await route.fulfill({
+      json: route.request().url().includes('/inventory')
+        ? {
+            box: { box_id: 'test-box' },
+            packages: [],
+            inventory_status: 'CONFIRMED',
+          }
+        : { alerts: [] },
+    });
+  });
+  // 등록 안내와 긴 복용 확인을 함께 표시한다.
+  await page.route(
+    'https://activity.test/activity',
+    async function activity(route) {
+      await route.fulfill({
+        json: {
+          notices: [
+            {
+              id: 'first',
+              kind: 'INITIAL_REGISTRATION',
+              target: 'p1',
+              medicineName: null,
+              occurredAt: '2026-01-01T01:00:00Z',
+            },
+            {
+              id: 'second',
+              kind: 'OUT_CONFIRMATION',
+              target: 'e1',
+              medicineName,
+              occurredAt: '2026-01-01T02:00:00Z',
+            },
+          ],
+        },
+      });
+    },
+  );
+  await page.goto('/alerts');
+  const cards = page.locator('.notice-history a');
+  await expect(cards.first()).toHaveAttribute('href', '/?new_package=p1');
+  await expect(cards.last()).toHaveAttribute('href', '/schedule?out_event=e1');
+  await expect(cards.last()).toContainText(medicineName);
+  expect((await cards.first().boundingBox())!.height).toBeLessThan(
+    isMobile ? 105 : 70,
+  );
+  // 높이를 강제로 제한하거나 가로로 넘기지 않는다.
+  for (const card of await cards.all()) {
+    expect(
+      await card.evaluate(function fits(el) {
+        return (
+          el.scrollHeight <= el.clientHeight &&
+          el.scrollWidth <= el.clientWidth &&
+          el.getBoundingClientRect().right <= window.innerWidth
+        );
+      }),
+    ).toBe(true);
+  }
+});
+
 // 일시적인 API 요청 제한이 풀리면 최신 보관함을 다시 불러온다.
 test('요청 제한 후 보관함 조회를 재시도한다', async function retryThrottle({
   page,

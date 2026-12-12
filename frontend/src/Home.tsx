@@ -442,9 +442,6 @@ function PackageCard({
         </Link>
       </div>
       <div className="flex flex-wrap gap-2">
-        {item.identity_certainty === 'CANDIDATE' && (
-          <Badge tone="amber">제품명 확인 필요</Badge>
-        )}
         {stock && <Badge tone="amber">{stock}</Badge>}
         <Badge>{expiryLabel(item)}</Badge>
       </div>

@@ -50,7 +50,6 @@ export default function PackageDetail({ kit }: { kit: Medkit }) {
         </Link>
         <h1>약품 상세</h1>
       </div>
-      <p className="section-gap muted">포장에 연결된 정보를 확인해요.</p>
       {!item ? (
         <EmptyState
           title={

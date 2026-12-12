@@ -214,7 +214,8 @@ export default function Home({
             />
           </Suspense>
           <p className="scene-caption">
-            가려진 약품의 위치는 실제 배치와 다를 수 있어요.
+            번호를 누르면 해당 약품을 볼 수 있어요. 사진으로 계산한 위치와 임시
+            배치는 실제와 다를 수 있어요.
           </p>
         </div>
         <section className="inventory" aria-label="보관 약품 목록">

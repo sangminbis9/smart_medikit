@@ -178,6 +178,13 @@ def package_view(item, medicines, box_id):
         coordinates = {field: clean_number(raw_position.get(field)) for field in ("x", "y", "z_estimated")}
         if all(value is not None for value in coordinates.values()):
             position = {**coordinates, "certainty": raw_position["certainty"]}
+            # 원본 경로와 픽셀 대신 보관함에 대한 가로·세로 비율만 전달한다.
+            bounds = item.get("visual_box")
+            if isinstance(bounds, list) and len(bounds) == 4:
+                left, top, right, bottom = [clean_number(v) for v in bounds]
+                if (None not in (left, top, right, bottom)
+                        and 0 <= left < right <= 1 and 0 <= top < bottom <= 1):
+                    position.update(width_fraction=right - left, depth_fraction=bottom - top)
     color = item.get("base_color")
     return {
         "package_id": package_id, "box_id": box_id, "kind": item["kind"], "state": item["state"],
@@ -206,7 +213,7 @@ def read_inventory(table, box_id):
     fields = ["pk", "sk", "product_code", "name", "form", "ingredients",
               "ingredients_status", "product_info", "product_info_status", "indications", "dosage", "precautions",
               "package_id", "box_id", "kind", "state", "product_codes", "expiry", "inventory",
-              "remaining_doses", "position", "size_class", "base_color", "safety_status", "first_registration_pending", "disposal_certainty", "identity_certainty", "mfds_pack_quantity"]
+              "remaining_doses", "position", "visual_box", "size_class", "base_color", "safety_status", "first_registration_pending", "disposal_certainty", "identity_certainty", "mfds_pack_quantity"]
     names = {f"#f{index}": name for index, name in enumerate(fields)}
     query = {
         "Limit": 100,

@@ -563,6 +563,7 @@ def deploy(apply=False, activity_only=False, ocr_only=False, candidate=False):
                     "capture_events.py",
                     "activity_api.py",
                     "inventory_events.py",
+                    "interior_layout.py",
                     "notifications.py",
                 )
             }

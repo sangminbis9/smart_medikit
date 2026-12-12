@@ -80,7 +80,8 @@ def package_code():
         subprocess.run([sys.executable, '-m', 'pip', 'wheel', '--quiet', '--no-deps', '--wheel-dir', wheels, 'http-ece==1.2.1'], check=True)
         subprocess.run([sys.executable, '-m', 'pip', 'install', '--quiet', '--target', folder,
                         '--find-links', wheels,
-                        '--platform', 'manylinux2014_x86_64', '--python-version', '3.12', '--only-binary=:all:',
+                        '--platform', 'manylinux_2_28_x86_64', '--platform', 'manylinux2014_x86_64',
+                        '--python-version', '3.12', '--only-binary=:all:',
                         '-r', str(Path(__file__).with_name('requirements-activity.txt'))], check=True)
         # pip의 조건부 의존성 평가가 빌드 호스트 버전을 따를 때의 누락을 배포 전에 차단한다.
         if not (Path(folder) / 'typing_extensions.py').is_file():
@@ -90,7 +91,7 @@ def package_code():
             for path in Path(folder).rglob('*'):
                 if path.is_file() and '__pycache__' not in path.parts:
                     output.write(path, path.relative_to(folder))
-            for name in ('activity_api.py', 'capture_events.py', 'inventory_events.py', 'notifications.py'):
+            for name in ('activity_api.py', 'capture_events.py', 'inventory_events.py', 'interior_layout.py', 'notifications.py'):
                 output.write(Path(__file__).with_name(name), name)
         return archive.getvalue()
 

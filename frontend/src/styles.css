@@ -1052,6 +1052,30 @@ small,
 .scene canvas {
   display: block;
 }
+.scene-number {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 3;
+  width: 26px;
+  height: 26px;
+  border: 1px solid #ffffff;
+  border-radius: 50%;
+  background: #ffffffed;
+  color: #16463b;
+  font-size: 12px;
+  font-weight: 750;
+  box-shadow: 0 1px 5px #102e2940;
+  font-variant-numeric: tabular-nums;
+}
+.scene-number.temporary {
+  border: 2px dashed #ab6500;
+}
+.scene-number[aria-pressed='true'],
+.scene-number:hover {
+  background: #206d5c;
+  color: white;
+}
 .scene-hint {
   position: absolute;
   bottom: 12px;
@@ -1066,11 +1090,12 @@ small,
   position: absolute;
   inset: 0;
   z-index: 2;
-  background: #fff;
+  background: #edf4ef;
+  border-radius: 14px;
   display: flex;
-  align-items: center;
+  align-items: end;
   justify-content: center;
-  flex-direction: column;
+  padding-bottom: 6px;
   gap: 12px;
   text-align: center;
   font-size: 14px;

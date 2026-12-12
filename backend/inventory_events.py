@@ -80,6 +80,10 @@ def transition(package, recognition, movement, now=None):
         updated["mfds_pack_quantity"] = recognition["mfds_pack_quantity"]
     updated.update(state="STORED" if direction == "IN" else "OUT", last_sequence=sequence,
                    movement_certainty="ESTIMATED", last_event_id=event_id)
+    if direction == "IN" and package:
+        # 재반입한 포장은 과거 위치와 적층 높이를 물려받지 않는다.
+        for field in ("position", "size_class", "visual_box", "photo_sequence"):
+            updated.pop(field, None)
     geometry = movement.get('movement', {}).get('geometry')
     if direction == 'IN' and isinstance(geometry, dict):
         position = geometry.get('position') or {}

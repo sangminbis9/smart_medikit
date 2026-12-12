@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { cabinetLayout, cabinetSize } from './cabinetLayout';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import {
@@ -57,6 +58,18 @@ export default function Cabinet({
   const selection = useRef(onSelect);
   const [failed, setFailed] = useState(false);
   const [resetKey, setResetKey] = useState(0);
+  const size = dimensions ?? cabinetSize;
+  const layout = useMemo(
+    // 목록의 번호와 좌표를 같은 장면에서 계산한다.
+    function calculateLayout() {
+      return cabinetLayout(items, size);
+    },
+    [items, size],
+  );
+  // 임시 위치 개수는 실제 포장 개수와 구분한다.
+  const temporary = layout.filter(function isTemporary(box) {
+    return box.temporary;
+  }).length;
   selection.current = onSelect;
 
   useEffect(
@@ -76,14 +89,12 @@ export default function Cabinet({
       renderer.setClearColor(0xffffff, 0);
       container.appendChild(renderer.domElement);
       const scene = new THREE.Scene();
-      // 치수가 없으면 단위 없는 예시 외곽만 그리고 약품 위치를 만들어내지 않는다.
-      const size = dimensions || { width: 300, depth: 240, height: 120 };
       const { scale, width, depth, height } = cabinetSceneSize(size);
       const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 100);
-      camera.position.set(4.7, height / 2 + 4.7, 7.3);
+      camera.position.set(1.4, height * 0.36 + 7.4, 4.7);
       const orbit = new OrbitControls(camera, renderer.domElement);
       controls.current = orbit;
-      orbit.target.set(0, height / 2, 0);
+      orbit.target.set(0, height * 0.36, 0);
       orbit.enableDamping = true;
       orbit.enablePan = false;
       orbit.minDistance = 4;
@@ -195,44 +206,16 @@ export default function Cabinet({
       const outlines = edges.current;
       boxes.clear();
       outlines.clear();
-      for (const item of items) {
-        if (
-          item.state !== 'STORED' ||
-          !dimensions ||
-          !item.position ||
-          !item.size_class
-        )
-          continue;
-        const position = item.position;
-        // 보정 범위를 벗어난 좌표는 실제 위치처럼 그리지 않고 목록에만 남긴다.
-        if (
-          position.x > size.width ||
-          position.y > size.depth ||
-          position.z_estimated > size.height
-        )
-          continue;
-        const ratio = { SMALL: 0.23, MEDIUM: 0.3, LARGE: 0.4 }[item.size_class];
-        const w = width * ratio;
-        const d = depth * ratio * 0.95;
-        const h = Math.min(height * 0.24, w * 0.23);
-        // 상자 중심을 크기만큼 안쪽으로 제한해 벽 밖으로 그리지 않는다.
-        const x = THREE.MathUtils.clamp(
-          position.x * scale - width / 2,
-          -width / 2 + w / 2,
-          width / 2 - w / 2,
-        );
-        const z = THREE.MathUtils.clamp(
-          position.y * scale - depth / 2,
-          -depth / 2 + d / 2,
-          depth / 2 - d / 2,
-        );
+      const labels =
+        container.querySelectorAll<HTMLButtonElement>('.scene-number');
+      for (const { item, x, y, z, w, d, h } of layout) {
         const mesh = addBox(
-          w,
-          h,
-          d,
-          x,
-          Math.min(position.z_estimated * scale, height - h) + h / 2 + 0.015,
-          z,
+          w * scale,
+          h * scale,
+          d * scale,
+          x * scale - width / 2,
+          (z + h / 2) * scale,
+          y * scale - depth / 2,
           item.base_color,
         );
         mesh.userData.packageId = item.package_id;
@@ -309,13 +292,60 @@ export default function Cabinet({
         const h = container!.clientHeight;
         if (!w || !h) return;
         camera.aspect = w / h;
+        camera.fov = THREE.MathUtils.radToDeg(
+          2 * Math.atan(Math.max(0.286, 0.32 / camera.aspect)),
+        );
         camera.updateProjectionMatrix();
+        redrawLabels = true;
         renderer.setSize(w, h);
       }
       // 컨텍스트 손실 시 목록으로 계속 탐색할 수 있게 안내한다.
       function contextLost(event: Event) {
         event.preventDefault();
         setFailed(true);
+      }
+      let redrawLabels = true;
+      // 회전과 확대 중에만 번호의 화면 좌표를 다시 계산한다.
+      function cameraChanged() {
+        redrawLabels = true;
+      }
+      orbit.addEventListener('change', cameraChanged);
+      // 아래층 번호도 직접 누를 수 있도록 겹치는 번호를 가까운 빈 줄로 옮긴다.
+      function projectLabels() {
+        const w = container!.clientWidth;
+        const h = container!.clientHeight;
+        const occupied: number[][] = [];
+        for (const [index, mesh] of [...boxes.values()].entries()) {
+          const v = mesh.position.clone();
+          v.y += mesh.geometry.parameters.height / 2;
+          v.project(camera);
+          const label = labels[index];
+          if (!label) continue;
+          const x = THREE.MathUtils.clamp(((1 + v.x) * w) / 2, 15, w - 15);
+          const y = THREE.MathUtils.clamp(((1 - v.y) * h) / 2, 15, h - 15);
+          let row = y;
+          for (let i = 0; i <= occupied.length * 2; i++) {
+            const next = y + Math.ceil(i / 2) * (i % 2 ? 30 : -30);
+            if (next < 14 || next > h - 14) continue;
+            // 이미 표시된 이웃 번호와의 간격을 확인한다.
+            if (
+              !occupied.some(function overlaps([a, b]) {
+                return Math.abs(x - a) < 30 && Math.abs(next - b) < 29;
+              })
+            ) {
+              row = next;
+              break;
+            }
+          }
+          occupied.push([x, row]);
+          label.style.transform =
+            'translate(' +
+            Math.round(x - 13) +
+            'px,' +
+            Math.round(row - 13) +
+            'px)';
+        }
+        redrawLabels = false;
       }
       const observer = new ResizeObserver(resize);
       observer.observe(container);
@@ -328,7 +358,10 @@ export default function Cabinet({
       // 가려진 다른 포장을 반투명하게 하고 장면을 갱신한다.
       function render() {
         orbit.update();
-        if (!document.hidden) renderer.render(scene, camera);
+        if (!document.hidden) {
+          renderer.render(scene, camera);
+          if (redrawLabels) projectLabels();
+        }
         frame = requestAnimationFrame(render);
       }
       render();
@@ -336,6 +369,7 @@ export default function Cabinet({
       return function dispose() {
         cancelAnimationFrame(frame);
         observer.disconnect();
+        orbit.removeEventListener('change', cameraChanged);
         orbit.dispose();
         controls.current = null;
         pin.current = null;
@@ -354,7 +388,7 @@ export default function Cabinet({
         outlines.clear();
       };
     },
-    [items, dimensions, resetKey],
+    [layout, size, resetKey],
   );
 
   useEffect(
@@ -410,7 +444,8 @@ export default function Cabinet({
       <div className="flex items-center justify-between gap-2">
         <h2 className="cabinet-title">3D 보관함</h2>
         <Badge tone="amber">
-          {demo ? '시연 위치' : dimensions ? '촬영 위치' : '치수 미설정'}
+          {demo ? '시연 위치' : '보관 중'} {layout.length}개
+          {temporary > 0 && ' · 임시 배치 ' + temporary + '개'}
         </Badge>
       </div>
       <div
@@ -420,17 +455,46 @@ export default function Cabinet({
         role="group"
         aria-label="3D 보관함. 드래그로 회전, 휠 또는 더하기·빼기로 확대, 좌우 화살표로 회전, Home으로 초기화"
       >
+        {layout.map(
+          // 번호를 선택하면 같은 번호의 카드로 이동한다.
+          function packageNumber({ item, order, temporary, x, y }) {
+            const title =
+              displayMedicineName(item.name) +
+              (temporary ? ' · 임시 배치' : '');
+            return (
+              <button
+                key={item.package_id}
+                type="button"
+                className={'scene-number' + (temporary ? ' temporary' : '')}
+                title={title}
+                aria-label={order + '번 ' + title}
+                aria-pressed={selected === item.package_id}
+                style={
+                  failed
+                    ? {
+                        left: (x / size.width) * 100 + '%',
+                        top: (y / size.depth) * 100 + '%',
+                        transform: 'translate(-50%, -50%)',
+                      }
+                    : undefined
+                }
+                // 포장 선택은 상자 클릭과 같은 동작을 사용한다.
+                onClick={function choosePackage() {
+                  onSelect(item.package_id);
+                }}
+              >
+                {String(order).padStart(2, '0')}
+              </button>
+            );
+          },
+        )}
         {failed && (
           <div className="scene-fallback">
-            <p>이 환경에서는 3D를 표시하지 못했어요.</p>
-            <p>약품 목록에서 계속 확인할 수 있어요.</p>
+            <p>평면 보기</p>
             <button className="text-button" onClick={retry}>
               3D 다시 시도
             </button>
           </div>
-        )}
-        {!failed && !dimensions && (
-          <span className="scene-hint">크기 입력 전 · 예시 비율</span>
         )}
       </div>
       <div className="scene-controls">

@@ -132,6 +132,8 @@ export const packageSchema = z.object({
       x: z.number().nonnegative(),
       y: z.number().nonnegative(),
       z_estimated: z.number().nonnegative(),
+      width_fraction: z.number().positive().max(1).optional().catch(undefined),
+      depth_fraction: z.number().positive().max(1).optional().catch(undefined),
       certainty: z.enum(['OBSERVED', 'ESTIMATED', 'UNCERTAIN']),
     })
     .nullable()

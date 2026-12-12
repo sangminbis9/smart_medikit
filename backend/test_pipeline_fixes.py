@@ -179,6 +179,39 @@ def test_package_match_survives_conflicting_movement(arrived_late):
         assert package['visual_box'][0] == Decimal('.31')
 
 
+# 사진 위치는 같은 반입에 한 번만 반영하고 이후 반출이나 사용자 확인을 덮어쓰지 않는다.
+def test_late_photo_only_updates_matching_stock():
+    store, record, _, _ = inventory_state_fixture()
+    record["processing_status"] = "COMPLETED"
+    record["photo_placement"] = {
+        "candidate": {"box": [.1, .2, .5, .4]}, "color": "#186818",
+        "geometry": {"position": dict(x=90, y=50, z_estimated=0, certainty="ESTIMATED"),
+                     "size_class": "MEDIUM"},
+    }
+    package = dict(pk="PACKAGE#p", state="STORED", last_event_id="e2", last_sequence=2,
+                   position={"certainty": "UNCERTAIN"})
+    store.inventory.scan.return_value = {"Items": [package]}
+    assert reconcile(store, "test", "e2") == "COMPLETED"
+    assert store.inventory.update_item.call_args.kwargs["ExpressionAttributeValues"][":color"] == "#186818"
+    store.inventory.update_item.reset_mock()
+    for change in (dict(state="OUT"), dict(last_event_id="e3"), dict(photo_sequence=2),
+                   dict(position={"certainty": "OBSERVED"}), dict(last_sequence=3)):
+        store.inventory.scan.return_value = {"Items": [{**package, **change}]}
+        apply_late_position(store, "test", "e2", record)
+    store.inventory.update_item.assert_not_called()
+    store.client.transact_write_items.assert_not_called()
+
+
+# 재반입 때는 이번 사진이 없으면 과거 좌표를 제거하고 수량을 유지한다.
+def test_return_without_geometry_clears_old_bounds():
+    _, record, medicine, _ = inventory_state_fixture()
+    previous = dict(package_id="p", state="OUT", box_id="test", last_sequence=1, photo_sequence=1,
+                    position={"x": 20}, visual_box=[.1, .1, .3, .4], size_class="SMALL", inventory={"estimated_qty": 3})
+    package = transition(previous, dict(medicine, session_id="s2"), record["MOVEMENT_REQUESTED"])[0]
+    assert not {"position", "visual_box", "size_class", "photo_sequence"}.intersection(package)
+    assert package["inventory"]["estimated_qty"] == 3
+
+
 # 같은 이름의 다른 품목이나 폐기 이력은 신규 반입을 막지 않는다.
 def test_inventory_state_adds_new_product_without_movement():
     store, record, medicine, _ = inventory_state_fixture()

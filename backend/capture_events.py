@@ -141,7 +141,8 @@ def apply_late_position(store, box, event_id, item):
             or movement_stage.get("sequence") != closed.get("sequence")
             or item.get("user_decision")):
         return
-    placement = observed_placement(movement)
+    photo = item.get("photo_placement")
+    placement = photo or observed_placement(movement)
     if not placement and not movement.get("single_visible"):
         return
     packages = [p for p in product_packages(store, box) if p.get("state") == "STORED"]
@@ -173,25 +174,37 @@ def apply_late_position(store, box, event_id, item):
     if len(matching) != 1:
         return
     package = matching[0]
-    if package.get("position") or package.get("size_class"):
+    if (package.get("position") or {}).get("certainty") == "OBSERVED":
         return
-    placement = stack_geometry(placement, packages, package)
+    if photo:
+        if package.get("photo_sequence") == closed["sequence"]:
+            return
+    elif package.get("position") or package.get("size_class"):
+        return
+    supports = [p for p in packages if p.get("last_sequence", 0) < closed["sequence"]]
+    placement = stack_geometry(placement, supports, package)
     position = dict(placement['geometry']['position'])
     if single_visible:
         position['certainty'] = 'UNCERTAIN'
     values = {k: Decimal(str(v)) for k, v in position.items() if k in ('x', 'y', 'z_estimated')}
     values['certainty'] = position['certainty']
+    update = 'SET #pos=:pos, size_class=:size, visual_box=:bounds'
+    guard = 'attribute_not_exists(#pos) AND attribute_not_exists(size_class)'
+    params = {':pos': values, ':size': geometry['size_class'],
+              ':bounds': [Decimal(str(v)) for v in bounds],
+              ':stored': 'STORED', ':event': event_id, ':seq': closed['sequence']}
+    if photo:
+        # 동일 반입의 임시 위치만 한 번 교체하고 사용자가 확인한 위치는 보호한다.
+        update += ', base_color=:color, photo_sequence=:seq'
+        guard = ('(attribute_not_exists(photo_sequence) OR photo_sequence < :seq) '
+                 'AND (attribute_not_exists(#pos.certainty) OR #pos.certainty <> :observed)')
+        params.update({':color': photo['color'], ':observed': 'OBSERVED'})
     try:
         store.inventory.update_item(
-            Key={'pk': package['pk'], 'sk': 'META'},
-            UpdateExpression='SET #pos=:pos, size_class=:size, visual_box=:bounds',
-            ConditionExpression=('#state=:stored AND last_event_id=:event AND last_sequence=:seq '
-                                 'AND attribute_not_exists(#pos) AND attribute_not_exists(size_class)'),
+            Key={'pk': package['pk'], 'sk': 'META'}, UpdateExpression=update,
+            ConditionExpression='#state=:stored AND last_event_id=:event AND last_sequence=:seq AND ' + guard,
             ExpressionAttributeNames={'#pos': 'position', '#state': 'state'},
-            ExpressionAttributeValues={':pos': values, ':size': geometry['size_class'],
-                                       ':bounds': [Decimal(str(v)) for v in bounds],
-                                       ':stored': 'STORED', ':event': event_id,
-                                       ':seq': closed['sequence']},
+            ExpressionAttributeValues=params,
         )
     except Exception as error:
         if getattr(error, 'response', {}).get('Error', {}).get('Code') != 'ConditionalCheckFailedException':
@@ -359,6 +372,33 @@ def maintain_captures(store, box):
             print("CAPTURE_MAINTENANCE_ITEM_RETRY")
 
 
+# 내부 업로드가 끝난 단계에서만 사진을 읽는다. 위치 실패는 입출고와 독립이다.
+def record_photo_placement(store, s3, bucket, prefix, payload):
+    # 단계별 전송에서 포장 촬영 여부는 OCR 단계에만 기록된다.
+    if not payload.get("interior_capture_ok"):
+        return
+    try:
+        from interior_layout import locate_session
+
+        box = payload["box_id"]
+        key = {"pk": f"BOX#{box}", "sk": f"CAPTURE#{payload['event_id']}"}
+        current = store.activity.get_item(Key=key, ConsistentRead=True).get("Item", {})
+        if current.get("photo_placement"):
+            return
+        photo = locate_session(s3, bucket, prefix, payload, store.records(box, "CAPTURE#"))
+        if not photo:
+            print("INTERIOR_NO_REGION", payload["sequence"])
+            return
+        store.activity.update_item(
+            Key=key, UpdateExpression="SET photo_placement=:photo",
+            ConditionExpression="session_id=:session AND #seq=:seq AND attribute_not_exists(photo_placement)",
+            ExpressionAttributeNames={"#seq": "sequence"},
+            ExpressionAttributeValues={":photo": photo, ":session": payload["session_id"], ":seq": payload["sequence"]},
+        )
+    except Exception as exc:
+        print("INTERIOR_PLACEMENT_SKIPPED", payload["sequence"], type(exc).__name__)
+
+
 # 사전에 지정된 비공개 버킷의 단계 JSON만 받아 원본과 순번을 보존한다.
 def receive_s3(event, store, s3, box, bucket, prefix):
     for record in event.get("Records", []):
@@ -405,6 +445,8 @@ def receive_s3(event, store, s3, box, bucket, prefix):
                 ":at": datetime.now(timezone.utc).isoformat(),
             },
         )
+        if stage == "MOVEMENT_REQUESTED":
+            record_photo_placement(store, s3, bucket, prefix, payload)
         reconcile(store, box, event_id)
 
 

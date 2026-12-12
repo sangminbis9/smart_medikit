@@ -264,6 +264,55 @@ def stacked_evidence(h, regions, family, products, threshold):
     return matches[0], dict(h, name=name, form=form, strengths=strengths, parts=tuple(parts))
 
 
+# 제형 끝의 유사 글자만 정리한다. 상표나 함량에는 치환을 적용하지 않는다.
+def printed_form(text):
+    return re.sub(r"캡[슬술]$", "캡슐", normalize_name(text))
+
+
+# 큰 상표 옆에 작게 인쇄된 변형명과 제형을 대조한다. 제형 오독은 별도 포장 단위로 교차 확인한다.
+def modifier_evidence(h, regions, family, products, threshold):
+    brand = h["name"]
+    if h["form"] or h["strengths"]:
+        return None
+    matches = {}
+    for part in regions:
+        if part["score"] < 0.8 or not title_neighbor(h, part):
+            continue
+        raw = normalize_name(part["text"])
+        text = printed_form(raw)
+        fields = name_fields(text)
+        suffix, form = fields["name"], fields["form"]
+        if suffix not in NAME_MODIFIERS or not form or text != suffix + form:
+            continue
+        # 다른 배율의 같은 글줄은 독립적인 수량 근거가 아니다.
+        units = set()
+        for other in regions:
+            if other["score"] < threshold or box_overlap(part, other)[0]:
+                continue
+            quantity = re.fullmatch(r"[1-9]\d{0,3}([가-힣]+)", printed_form(other["text"]))
+            if quantity and quantity[1] in FORMS:
+                units.add(quantity[1])
+        if any(not form.endswith(unit) for unit in units):
+            return None, None
+        if (raw != text or part["score"] < threshold) and not units:
+            return None, None
+        name = brand + suffix
+        # 같은 상표의 짧은 조각은 무시하고 완성된 허가명과 제형이 유일할 때만 채택한다.
+        compatible = []
+        for code, (target, _) in family.items():
+            if target != name:
+                continue
+            official = candidate_fields(products[code])
+            if official and official["form"] == form:
+                compatible.append(code)
+        if len(compatible) != 1:
+            return None, None
+        matches[compatible[0]] = dict(h, name=name, form=form, parts=(*h["parts"], part))
+    if len(matches) > 1:
+        return None, None
+    return next(iter(matches.items()), None)
+
+
 # 상표에 붙어 있는 별도 인쇄 영역만 구분 근거로 쓴다. 포장 수량은 숫자 표지로 쓰지 않는다.
 def sibling_evidence(review, lines, hypotheses, products):
     regions = getattr(review, "regions", None) or lines
@@ -277,10 +326,30 @@ def sibling_evidence(review, lines, hypotheses, products):
     ambiguous = False
     for h in hypotheses:
         brand = h["name"]
-        if len(h["parts"]) != 1 or h["score"] < threshold:
+        if h["score"] < threshold:
             continue
         family = {k: v for k, v in labels.items() if v[0].startswith(brand)}
         names = {name for name, _ in family.values()}
+        # 분리된 상표 조각도 허가명 앞부분과 일치할 때만 사용한다.
+        if h["strong"] and names - {brand}:
+            modifier = modifier_evidence(h, regions, family, products, threshold)
+            if modifier:
+                if not modifier[0]:
+                    # 검색에서 변형 품목이 누락돼도 공통 상표만으로 다른 제형을 고르지 않는다.
+                    ambiguous = True
+                    continue
+                selected[modifier[0]] = modifier[1]
+                continue
+            # 공통 앞부분만 보이면 짧은 시럽명 등이 문자열 점수만으로 우선되지 않게 한다.
+            if (brand not in names and len(names) > 1 and not h["form"]
+                    and any(name[len(brand):] in NAME_MODIFIERS for name in names)):
+                forms = {name_fields(products[k]["ITEM_NAME"].split("(", 1)[0])["form"] for k in family}
+                ambiguous |= len(forms - {None}) > 1 and not any(
+                    canonical_brand(other["name"]) in names and same_title(h, other)
+                    and other["score"] >= threshold for other in hypotheses
+                )
+        if len(h["parts"]) != 1:
+            continue
         if brand not in names or len(names) < 2:
             continue
         stacked = stacked_evidence(h, regions, family, products, threshold)

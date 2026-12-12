@@ -103,6 +103,38 @@ def test_stacked_title(monkeypatch, early, brand, ingredient, form, dose):
     assert estimate(monkeypatch, lines, rows, details=rows[:1], early=early) is None
 
 
+# 분리된 상표와 한글 변형명·제형, 수량 단위가 더 짧은 시럽명보다 우선한다.
+@pytest.mark.parametrize("early", [True, False])
+@pytest.mark.parametrize("prefix,last,suffix", [("모드", "코", "에스"), ("가상", "약", "플러스")])
+def test_split_modifier_form(monkeypatch, early, prefix, last, suffix):
+    brand = prefix + last
+    rows = [
+        product("200000001", brand + "프시럽"),
+        product("200000002", brand + suffix + "연질캡슐"),
+    ]
+    title = [region(prefix, [673, 439, 952, 619]), region(last, [920, 401, 1186, 728])]
+    letter = dict(region("S", [1146, 397, 1291, 643]), score=0.25)
+    label = dict(region(suffix + "연질캡슬", [1165, 632, 1303, 703]), score=0.887)
+    count = region("10연질캡술", [918, 931, 1147, 1036])
+    lines = [*title, letter, label, count]
+    for order in (rows, rows[::-1]):
+        result = estimate(monkeypatch, lines, order, error="AMBIGUOUS_PRODUCT", early=early)
+        assert (result["product_code"], result["dosage_form"]) == ("200000002", "연질캡슐")
+    for extra in (
+        [], [letter], [label], [label, dict(count, text="10정")],
+        [label, dict(count, score=0.5)], [label, dict(count, box=label["box"])],
+        [dict(label, box=[2300, 800, 2520, 850]), count],
+    ):
+        assert estimate(monkeypatch, [*title, *extra], rows, early=early) is None
+    assert estimate(monkeypatch, lines, rows, details=rows[:1], early=early) is None
+    assert estimate(monkeypatch, lines, rows[:1], early=early) is None
+    duplicate = product("200000003", rows[1]["ITEM_NAME"])
+    assert estimate(monkeypatch, lines, [*rows, duplicate], early=early) is None
+    if not early:
+        syrup = [region(brand + "프시럽", [0, 0, 360, 110])]
+        assert estimate(monkeypatch, syrup, rows)["product_code"] == "200000001"
+
+
 # 첫 판독은 일반 후보 순위나 추측만으로 종료하지 않는다.
 def test_early_requires_specific_evidence(monkeypatch):
     rows = [product("200000001", "가상정"), product("200000002", "가상플러스정")]

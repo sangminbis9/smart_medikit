@@ -60,11 +60,6 @@ export function CareIndex() {
           <br />
           일반적인 건강정보와 등록된 제품의 효능 원문을 살펴보세요.
         </p>
-        <div className="care-counts">
-          <span>8개 카테고리</span>
-          <span>32개 증상</span>
-          <span>출처 기반 건강 정보</span>
-        </div>
       </header>
       <label className="care-search">
         <Icon name="search" />

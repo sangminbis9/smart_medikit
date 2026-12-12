@@ -8,7 +8,7 @@ import MedicineUsage, {
   formatDosageText,
   formatProductText,
 } from './MedicineUsage';
-import { Badge, Dialog, Note } from './ui';
+import { Badge, Dialog } from './ui';
 
 // 선택 증상과 효능 원문이 일치하는 제품만 보여주고 사용정보를 연결한다.
 export default function CareMedicines({
@@ -42,14 +42,6 @@ export default function CareMedicines({
         </h2>
         <Badge>문구 검색</Badge>
       </div>
-      <p>
-        등록된 효능·효과 문구에서 선택한 증상 표현을 찾은 결과예요. 검색어
-        일치만으로 이 증상이나 사용자에게 적합한 제품인지 판단할 수 없어요.
-      </p>
-      <Note>
-        복용·사용하기 전에 효능의 적용 조건, 용법·주의사항과 처방 여부를
-        확인하고 의사 또는 약사와 상담하세요. 처방약은 처방에 따라 사용하세요.
-      </Note>
       {kit.demo && <Badge tone="amber">시연 정보 · 실제 보유 아님</Badge>}
       {(!kit.online || kit.status !== 'ready') && (
         <p role="status">이전 조회 결과예요. 최신 정보 확인이 필요해요.</p>

@@ -41,14 +41,6 @@
   margin-top: 12px;
   line-height: 1.8;
 }
-.care-counts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 16px;
-  margin-top: 24px;
-  font-size: 12px;
-  color: #426e60;
-}
 .care-search {
   display: flex;
   align-items: center;

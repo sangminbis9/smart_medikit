@@ -26,7 +26,7 @@ ring_pulse_seconds = 0.5
 
 기존 Pi 설정으로 새 예제의 선명도 기준을 시험하려면 `config.toml`의 `[vision]`에서 `sharpness_threshold`와 `still_sharpness_threshold`를 각각 `500.0`으로 설정하고, 내부 촬영용 `interior_min_sharpness = 65.0`을 추가하거나 갱신한다. 새 예제에는 세 값이 이미 들어 있다. 실제 카메라에서 조정할 시작값이다.
 
-1. `rpicam-hello --list-cameras`로 IMX708이 보이는지 확인한다. `config.toml`은 아래 설치 절차로 준비한다. 기존 설정에 예제의 8개 후보 범주를 적용하려면 `[detector].prompts`를 옮기고 `python -m medikit_pi --config config.toml prepare-model`을 한 번 실행한다. 기존 모델과 프롬프트가 일치하면 준비 작업을 반복할 필요가 없다.
+1. `rpicam-hello --list-cameras`로 IMX708이 보이는지 확인한다. `config.toml`은 아래 설치 절차로 준비한다. 기존 설정에 예제의 5개 후보 범주를 적용하려면 `[detector].prompts`를 옮기고 `python -m medikit_pi --config config.toml prepare-model`을 한 번 실행한다. 기존 모델과 프롬프트가 일치하면 준비 작업을 반복할 필요가 없다.
 2. **카메라만 확인:** `python -m medikit_pi --config config.toml camera-check --samples 20`. 창 없이 각 표본의 AF, 검출 후보 수, 분류·신뢰도, 추론 시간, 포장 영역의 품질 수치와 경고가 터미널에 나온다. 사진과 큐를 만들지 않으며 센서·링을 구동하지 않는다. 빈 배경, 작은 약통, 글자가 촘촘한 상자, 빛이 반사되는 포장, 화면 가장자리를 차례로 보여준다. 미검출이면 먼저 거리·구도·YOLOE 설정을 보고, 검출되는데 품질 경고가 나오면 해당 수치와 실물을 비교한다.
 3. **실제 개폐·촬영:** 센서와 링 설정을 확인한 뒤 `python -m medikit_pi --config config.toml run --local-test`. 평소처럼 뚜껑을 열고 포장을 한 번 보여준 뒤 닫는다. 포장은 노란 링 아래에서, 내부는 흰 링 아래에서 촬영한다. 성공한 사진은 터미널에 출력된 시험 폴더의 세션별 `package.jpg`, `interior.jpg`로 확인한다. 실행할 때마다 새 시험 큐를 만들고 AWS 전송을 꺼서 다음 운영 실행에 시험 사진이 섞이지 않는다. 종료는 `Ctrl+C`다.
 4. 글자가 실제로 읽히는지 사진을 확대해 보고, 양호한데 차단된 사례와 흐리거나 반사됐는데 통과한 사례를 각각 기록한다. 같은 포장·거리·조명에서 아래 `[vision]` 기준을 하나씩 조정한다. 작은 포장에 크기 경고만 있을 때는 촬영되어야 한다. 검출 수가 계속 0이면 품질 기준을 조정해도 검출되지는 않는다.

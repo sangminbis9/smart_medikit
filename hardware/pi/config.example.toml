@@ -28,8 +28,8 @@ debounce_seconds = 0.08
 [detector]
 model_path = "models/yoloe-26n-medikit.pt"
 source_model = "yoloe-26n-seg.pt"
-# 새 모델은 PC 실험에서 사용한 8개 후보 범주로 준비한다.
-prompts = ["medicine box", "prescription medicine bag", "medicine sachet", "pill blister pack", "medicine bottle", "ointment tube", "medical patch package", "paper document"]
+# 보관함에 넣는 다섯 가지 약품 포장 범주로 모델을 준비한다.
+prompts = ["medicine box", "medicine sachet", "medicine bottle", "ointment tube", "medical patch package"]
 image_size = 320
 # 낮은 신뢰도는 더 민감하지만 오탐도 늘 수 있다.
 confidence = 0.15

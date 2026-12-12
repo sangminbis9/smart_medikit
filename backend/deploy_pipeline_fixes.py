@@ -18,6 +18,7 @@ CANDIDATE_BASE_ZIP_HASH = "0a130603e43ebc003a38c002b5e526b976117d31ae8ef000d1fd7
 RETURN_BASE_ZIP_HASH = "f52bffae9df10914256b3888c6fea1f150c25de33a6332b0af1364a01f813ead"
 SNAPSHOT_BASE_ZIP_HASH = "c3f768eefa0e85ade90f862bd4d325420578876cec6a6add4597b6c8a90edfb0"
 VARIANT_BASE_ZIP_HASH = "470a86389176507608ac64b67257b8e58ce9a1e6dab422ca4f0479441f2808a1"
+STACKED_BASE_ZIP_HASH = "532b715d12c0bf224407bb814ad9e7b1ab95fbb0bec540a8b6b79b3b1499f089"
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_OCR_MODULES = (
     "diagnostics", "image_ocr", "mfds", "pi_package", "recognition", "package_matching",
@@ -361,6 +362,16 @@ def prepare_snapshot_zip(original):
     return replace_files(original, replacements)
 
 
+# 검토한 운영판에서 제목 대조 모듈만 교체한다.
+def prepare_stacked_zip(original):
+    if hashlib.sha256(original).hexdigest() != STACKED_BASE_ZIP_HASH:
+        raise ValueError("UNREVIEWED_OCR_VERSION")
+    member = "backend/package_estimate.py"
+    content = (ROOT / "ocr-lambda" / member).read_bytes()
+    compile(content, member, "exec")
+    return replace_files(original, {member: content})
+
+
 # 기존 판독기와 공식 검증을 보존하고 구분 단서가 명확할 때만 반복 추론을 줄인다.
 def prepare_variant_zip(original):
     if hashlib.sha256(original).hexdigest() != VARIANT_BASE_ZIP_HASH:
@@ -521,7 +532,9 @@ def deploy(apply=False, activity_only=False, ocr_only=False, candidate=False):
         with urllib.request.urlopen(function["Code"]["Location"], timeout=30) as response:
             original = response.read()
         if name == "inha-capstone-02-ocr":
-            if ocr_only and hashlib.sha256(original).hexdigest() == VARIANT_BASE_ZIP_HASH:
+            if ocr_only and hashlib.sha256(original).hexdigest() == STACKED_BASE_ZIP_HASH:
+                code = prepare_stacked_zip(original)
+            elif ocr_only and hashlib.sha256(original).hexdigest() == VARIANT_BASE_ZIP_HASH:
                 code = prepare_variant_zip(original)
             elif ocr_only and hashlib.sha256(original).hexdigest() == SNAPSHOT_BASE_ZIP_HASH:
                 code = prepare_snapshot_zip(original)

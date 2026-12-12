@@ -6,7 +6,7 @@ import re
 from .hybrid_matching import _brand_and_form, _maker, _plausible, _rows
 from .image_ocr import adjacent, box_overlap
 from .mfds import ApiError
-from .package_evidence import official_package_fields
+from .package_evidence import _near, normalize_strength, official_package_fields
 from .permit_cache import recent_permit
 from .product_index import get_index, partial_queries, permit_candidate, product_row, score
 from .recognition import (
@@ -207,6 +207,63 @@ def title_neighbor(title, part):
     )
 
 
+# 기울어진 글줄의 외접 사각형은 겹쳐도 글줄 중심이 아래로 이어져야 한다.
+def stacked_line(top, bottom):
+    x1, y1, x2, y2 = top["box"]
+    a1, b1, a2, b2 = bottom["box"]
+    return (
+        min(x2, a2) - max(x1, a1) >= 0.5 * min(x2 - x1, a2 - a1)
+        and (b1 + b2) / 2 - (y1 + y2) / 2 >= min(y2 - y1, b2 - b1) / 2
+        and b1 - y2 <= min(y2 - y1, b2 - b1)
+        and _near(top, bottom)
+    )
+
+
+# 상표 아래의 성분·제형과 단위가 명시된 함량을 한 묶음으로 대조한다.
+def stacked_evidence(h, regions, family, products, threshold):
+    brand = h["name"]
+    suffixes = {name[len(brand):] for name, _ in family.values() if len(name) >= len(brand) + 3}
+    if not suffixes:
+        return None
+    titles = set()
+    strengths = set()
+    parts = list(h["parts"])
+    for part in regions:
+        if not stacked_line(h["parts"][0], part):
+            continue
+        fields = name_fields(part["text"])
+        if fields["name"] not in suffixes or not fields["form"] or fields["quantities"]:
+            continue
+        if part["score"] < threshold:
+            return None, None
+        titles.add((brand + fields["name"], fields["form"]))
+        parts.append(part)
+        strengths.update(normalize_strength(s) for s in fields["strengths"])
+        for label in regions:
+            strength = normalize_strength(label["text"])
+            if strength and label["score"] >= threshold and stacked_line(part, label):
+                strengths.add(strength)
+    if not titles:
+        return None
+    # 약한 함량 단서로 다른 기본형을 대신 고르지 않는다.
+    if not h["strong"] or len(titles) != 1 or len(strengths) != 1 or "" in strengths:
+        return None, None
+    if h["strengths"] and h["strengths"] != strengths:
+        return None, None
+    name, form = titles.pop()
+    if h["form"] and h["form"] != form:
+        return None, None
+    matches = []
+    for code, (target, _) in family.items():
+        if target == name:
+            fields = candidate_fields(products[code])
+            if fields and fields["form"] == form and fields["strengths"] == strengths:
+                matches.append(code)
+    if len(matches) != 1:
+        return None, None
+    return matches[0], dict(h, name=name, form=form, strengths=strengths, parts=tuple(parts))
+
+
 # 상표에 붙어 있는 별도 인쇄 영역만 구분 근거로 쓴다. 포장 수량은 숫자 표지로 쓰지 않는다.
 def sibling_evidence(review, lines, hypotheses, products):
     regions = getattr(review, "regions", None) or lines
@@ -220,13 +277,20 @@ def sibling_evidence(review, lines, hypotheses, products):
     ambiguous = False
     for h in hypotheses:
         brand = h["name"]
-        if len(h["parts"]) != 1 or h["score"] < threshold or not h["strong"]:
+        if len(h["parts"]) != 1 or h["score"] < threshold:
             continue
         family = {k: v for k, v in labels.items() if v[0].startswith(brand)}
         names = {name for name, _ in family.values()}
-        if brand not in names:
+        if brand not in names or len(names) < 2:
             continue
-        if not any(re.fullmatch(r"\d{2,4}[가-힣a-z]{3,}", name[len(brand):]) for name in names):
+        stacked = stacked_evidence(h, regions, family, products, threshold)
+        if stacked and not stacked[0]:
+            return None, None
+        if not h["strong"]:
+            continue
+        if not stacked and not any(
+            re.fullmatch(r"\d{2,4}[가-힣a-z]{3,}", name[len(brand):]) for name in names
+        ):
             continue
         nearby = {
             normalize_name(p["text"]).strip("()")
@@ -248,8 +312,14 @@ def sibling_evidence(review, lines, hypotheses, products):
                     hits[code] = brand + number + ingredient
             elif not suffix and re.fullmatch(r"[가-힣a-z]{3,}", note) and note in nearby:
                 hits[code] = brand
-            elif suffix and suffix in nearby:
+            elif suffix and suffix in nearby and (not stacked or name != stacked[1]["name"]):
                 other_title = True
+        if stacked:
+            code, observed = stacked
+            if hits or partial or numbers or other_title:
+                return None, None
+            selected[code] = observed
+            continue
         if other_title:
             if hits or partial:
                 return None, None

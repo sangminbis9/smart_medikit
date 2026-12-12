@@ -70,6 +70,39 @@ def test_split_family(monkeypatch, early, brand, number, base, variant):
     assert estimate(monkeypatch, [title, label, ingredient], rows, details=rows[:1], early=early) is None
 
 
+# 기울기로 외접 영역이 겹친 상표·성분과 제형·함량 세 줄을 공식 품목에 대조한다.
+@pytest.mark.parametrize("early", [True, False])
+@pytest.mark.parametrize("brand,ingredient,form,dose", [
+    ("탁센", "아세트아미노펜", "정", "500"),
+    ("다른상표", "합성성분", "경질캡슐", "125"),
+])
+def test_stacked_title(monkeypatch, early, brand, ingredient, form, dose):
+    rows = [
+        product("200000001", f"{brand}연질캡슐(가상성분)"),
+        product("200000002", f"{brand}400다른성분연질캡슐"),
+        product("200000003", f"{brand}{ingredient}{form}{dose}밀리그램({ingredient})"),
+        product("200000004", f"{brand}{ingredient}{form}250밀리그램({ingredient})"),
+    ]
+    title = dict(region(brand, [579, 497, 973, 761]), angle=-9)
+    label = dict(region(ingredient + form, [555, 681, 1086, 839]), angle=-8)
+    amount = dict(region(dose + "mg", [697, 789, 964, 882]), angle=-9)
+    lines = [title, label, amount]
+    for order in (rows, rows[::-1], rows[:1] + rows[2:]):
+        assert estimate(monkeypatch, lines[::-1], order, early=early)["product_code"] == "200000003"
+    for parts in (
+        [label], [label, dict(amount, text="10정")], [label, dict(amount, text=dose + "ug")],
+        [dict(label, score=0.65), amount], [label, dict(amount, score=0.6)],
+        [label, dict(amount, box=[1700, 790, 1800, 860])],
+        [label, dict(amount, angle=50)], [label, amount, dict(amount, text="250mg")],
+        [dict(label, text=ingredient + "서방정"), amount],
+        [label, amount, region("400", [965, 530, 1150, 670])],
+    ):
+        assert estimate(monkeypatch, [title, *parts], rows, early=early) is None
+    duplicate = product("200000005", rows[2]["ITEM_NAME"])
+    assert estimate(monkeypatch, lines, [*rows, duplicate], early=early) is None
+    assert estimate(monkeypatch, lines, rows, details=rows[:1], early=early) is None
+
+
 # 첫 판독은 일반 후보 순위나 추측만으로 종료하지 않는다.
 def test_early_requires_specific_evidence(monkeypatch):
     rows = [product("200000001", "가상정"), product("200000002", "가상플러스정")]

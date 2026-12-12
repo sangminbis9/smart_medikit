@@ -436,6 +436,22 @@ def match(review, lines, context):
         assert archive.read("backend/storage.py") == b"original"
 
 
+# 검토한 버전에서만 제목 대조 모듈을 바꾸고 기존 판독기와 저장기를 보존한다.
+def test_stacked_zip_only_updates_estimator(monkeypatch):
+    original = deploy.replace_files(_empty_zip(), {
+        "backend/package_estimate.py": b"old",
+        "backend/verified_package.py": b"reader",
+        "backend/storage.py": b"storage",
+    })
+    with pytest.raises(ValueError, match="UNREVIEWED_OCR_VERSION"):
+        deploy.prepare_stacked_zip(original)
+    monkeypatch.setattr(deploy, "STACKED_BASE_ZIP_HASH", hashlib.sha256(original).hexdigest())
+    with zipfile.ZipFile(io.BytesIO(deploy.prepare_stacked_zip(original))) as archive:
+        assert b"stacked_evidence" in archive.read("backend/package_estimate.py")
+        assert archive.read("backend/verified_package.py") == b"reader"
+        assert archive.read("backend/storage.py") == b"storage"
+
+
 # 검토한 운영 ZIP만 수정하고 저장 예외의 민감한 응답을 노출하지 않는다.
 def test_snapshot_zip_preserves_reader_and_logs_only_error_code(monkeypatch, capsys, tmp_path):
     handler = '''# 합성 저장 실패를 재현한다.

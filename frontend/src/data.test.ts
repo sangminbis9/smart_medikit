@@ -18,10 +18,29 @@ import {
   formatDosageText,
   formatProductText,
   formatSectionText,
+  usageParagraphs,
 } from './MedicineUsage';
 
 // 사용정보의 빈 XML 서식을 제거하면서 내용과 표의 구분을 보존한다.
 describe('제품 사용정보 표시', function productText() {
+  // 문단 번호와 소수·빈도·표의 숫자를 서로 구분한다.
+  it('번호 단위로 나누고 이어지는 설명을 보존한다', function numbered() {
+    expect(
+      usageParagraphs('안내\n1. 조건 1.5배\n다음 줄\n2.조건 2) 참고'),
+    ).toEqual([
+      { number: '', body: '안내' },
+      { number: '1.', body: ' 조건 1.5배\n다음 줄' },
+      { number: '2.', body: '조건' },
+      { number: '2)', body: ' 참고' },
+    ]);
+    expect(usageParagraphs('(1) 항목\n① 첫째 ② 둘째\n1일 2회')).toEqual([
+      { number: '(1)', body: ' 항목' },
+      { number: '①', body: ' 첫째' },
+      { number: '②', body: ' 둘째\n1일 2회' },
+    ]);
+    const plain = '1.25 mg\n1. 항목\t2. 값\n참고 (1) 확인';
+    expect(usageParagraphs(plain)).toEqual([{ number: '', body: plain }]);
+  });
   // 빈 줄과 들여쓰기만 지우고 줄 순서와 탭을 유지한다.
   it('빈 줄을 정리하고 사용정보의 줄과 표 구분을 보존한다', function spacing() {
     expect(
@@ -155,9 +174,12 @@ describe('표시 정책', function policies() {
       verified: false,
       temporary_management_date: '2027-01-01',
     };
-    expect(expiryLabel(item)).toBe('관리 기한: 2027.01.01');
+    expect(expiryLabel(item)).toBe('유통기한 미확인 · 임시 기준일 2027.01.01');
     item.expiry.temporary_management_date = null;
-    expect(expiryLabel(item)).toBe('유효기간 미확인');
+    expect(expiryLabel(item)).toBe('유통기한 미확인');
+    item.expiry.verified = true;
+    expect(expiryLabel(item, '2027-12-01')).toBe('유통기한 2027.12.01');
+    expect(expiryLabel(item, '2027-12-02')).toBe('유통기한 2027.12.01 · 만료');
   });
   // 날짜 경계를 기기의 로컬 시간대 대신 한국 날짜로 계산한다.
   it('자정 경계를 KST로 구분한다', function koreanMidnight() {
@@ -228,7 +250,7 @@ describe('입력 경계', function inputs() {
     });
     expect(item.position).toBeNull();
     expect(stockLabel(item)).toBeNull();
-    expect(expiryLabel(item)).toBe('유효기간 미확인');
+    expect(expiryLabel(item)).toBe('유통기한 미확인');
   });
   // 스키마 오류·중복 포장·다른 보관함 응답은 명시적 오류로 거부한다.
   it('잘못된 응답을 안전한 빈 목록으로 오해하지 않는다', function malformed() {

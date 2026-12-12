@@ -438,11 +438,62 @@ test('제품 캐시만 있으면 보유 여부와 사용정보 부족을 알린�
   await expect(page.getByText(/알림 이력이 아직 연결되지/)).toBeVisible();
 });
 
+// 홈에서 실제 포장 상세를 열어 긴 번호 목록과 미확인 날짜 표시를 점검한다.
+test('약품 상세에서 번호별 구분선과 임시 기준일을 표시한다', async function packageRows({
+  page,
+}) {
+  const item = syntheticPackage();
+  item.expiry = {
+    verified: false,
+    actual_expiry: null,
+    temporary_management_date: '2027-02-01',
+  };
+  item.medicines[0].product_info!.precautions =
+    '1. 첫 번째 항목\n1일 2회\n2. 다음 항목은 소수 1.25와 함께 표시합니다.';
+  // 외부 요청 없이 현재 보관 중인 합성 포장을 제공한다.
+  await page.route('**/api/**', async function inventory(route) {
+    await route.fulfill({
+      json: route.request().url().includes('/inventory')
+        ? {
+            box: { box_id: 'test-box' },
+            packages: [item],
+            inventory_status: 'CONFIRMED',
+            catalog_complete: true,
+          }
+        : { alerts: [] },
+    });
+  });
+  await page.goto('/');
+  await expect(page.locator('.package-card')).toContainText(
+    '유통기한 미확인 · 임시 기준일 2027.02.01',
+  );
+  await page
+    .getByRole('link', { name: '검증 전용 합성 제품 상세 보기' })
+    .click();
+  const detail = page.locator('.detail-content');
+  await expect(detail.getByText('미확인 · 임시 기준일 2027.02.01')).toHaveCount(
+    1,
+  );
+  const rows = detail.locator('.usage-precautions .usage-numbered');
+  await expect(rows).toHaveText([
+    '1. 첫 번째 항목 1일 2회',
+    '2. 다음 항목은 소수 1.25와 함께 표시합니다.',
+  ]);
+  await expect(rows.last()).toHaveCSS('border-top-width', '1px');
+  // 작은 화면에서도 본문이 카드 밖으로 가로로 넘치지 않아야 한다.
+  expect(
+    await detail.evaluate(function fits(element) {
+      return element.scrollWidth <= element.clientWidth;
+    }),
+  ).toBe(true);
+});
+
 // 긴 제품 정보가 작은 화면에서 스크롤되고 닫기 버튼을 유지하는지 확인한다.
 test('제품 정보 팝업이 화면 크기에 맞는다', async function responsiveDialog({
   page,
 }) {
-  const medicine = syntheticPackage().medicines[0];
+  const item = syntheticPackage();
+  const medicine = item.medicines[0];
   medicine.product_info!.precautions = Array(50)
     .fill('합성 주의사항을 확인하세요.')
     .join('\n');
@@ -452,9 +503,8 @@ test('제품 정보 팝업이 화면 크기에 맞는다', async function respon
       json: route.request().url().includes('/inventory')
         ? {
             box: { box_id: 'test-box' },
-            packages: [],
+            packages: [item],
             inventory_status: 'CONFIRMED',
-            catalog_medicines: [medicine],
             catalog_complete: true,
           }
         : { alerts: [], alerts_status: 'UNAVAILABLE' },
@@ -466,7 +516,7 @@ test('제품 정보 팝업이 화면 크기에 맞는다', async function respon
     { width: 1440, height: 960 },
   ]) {
     await page.setViewportSize(viewport);
-    await page.goto('/');
+    await page.goto('/care/headache');
     await page
       .getByRole('button', { name: '검증 전용 합성 제품 · 사용법 상세' })
       .click();
@@ -580,7 +630,8 @@ test('백그라운드 재조회가 카드를 흔들지 않는다', async functio
 test('제품명과 용법 미리보기·전체 사용정보', async function dosagePreview({
   page,
 }) {
-  const medicine = syntheticPackage().medicines[0];
+  const item = syntheticPackage();
+  const medicine = item.medicines[0];
   medicine.name = '합성 제품(합성 성분)';
   medicine.product_info!.dosage =
     '용법용량\n다음 표를 참조\n' +
@@ -594,15 +645,14 @@ test('제품명과 용법 미리보기·전체 사용정보', async function dos
       json: route.request().url().includes('/inventory')
         ? {
             box: { box_id: 'test-box' },
-            packages: [],
+            packages: [item],
             inventory_status: 'CONFIRMED',
-            catalog_medicines: [medicine],
             catalog_complete: true,
           }
         : { alerts: [], alerts_status: 'UNAVAILABLE' },
     });
   });
-  await page.goto('/');
+  await page.goto('/care/headache');
   const card = page.getByRole('button', { name: '합성 제품 · 사용법 상세' });
   await expect(card.locator('strong')).toHaveText('합성 제품');
   const preview = card.locator('.dosage-preview');
@@ -619,6 +669,9 @@ test('제품명과 용법 미리보기·전체 사용정보', async function dos
   await expect(card).toContainText('전체 내용 확인');
   await card.click();
   const dialog = page.getByRole('dialog');
+  const rows = dialog.locator('.usage-dosage .usage-numbered');
+  await expect(rows).toHaveCount(12);
+  await expect(rows.nth(1)).toHaveCSS('border-top-width', '1px');
   await expect(
     dialog.getByRole('heading', { name: '합성 제품', exact: true }),
   ).toBeVisible();
@@ -642,12 +695,16 @@ test('제품명과 용법 미리보기·전체 사용정보', async function dos
 test('제품 사용정보의 원문 표와 계산식', async function structuredInfo({
   page,
 }) {
-  const medicine = syntheticPackage().medicines[0];
+  const item = syntheticPackage();
+  const medicine = item.medicines[0];
   medicine.product_info!.dosage =
     '합성 조건\nX =\n합성 분자\n× 조건\n합성 분모\n합성 표';
   medicine.product_info!.documents = {
     indications: null,
-    precautions: null,
+    precautions: [
+      { type: 'text', text: '1) 합성 주의사항 1.5' },
+      { type: 'text', text: '2) 두 번째 항목' },
+    ],
     dosage: [
       { type: 'text', text: '합성 공식' },
       {
@@ -696,21 +753,26 @@ test('제품 사용정보의 원문 표와 계산식', async function structured
       json: route.request().url().includes('/inventory')
         ? {
             box: { box_id: 'test-box' },
-            packages: [],
+            packages: [item],
             inventory_status: 'CONFIRMED',
-            catalog_medicines: [medicine],
             catalog_complete: true,
           }
         : { alerts: [], alerts_status: 'UNAVAILABLE' },
     });
   });
   await page.setViewportSize({ width: 320, height: 700 });
-  await page.goto('/');
+  await page.goto('/care/headache');
   await page
     .getByRole('button', { name: '검증 전용 합성 제품 · 사용법 상세' })
     .click();
   const dialog = page.getByRole('dialog');
   const tables = dialog.locator('.usage-dosage table');
+  const cautions = dialog.locator('.usage-precautions .usage-numbered');
+  await expect(cautions).toHaveText([
+    '1) 합성 주의사항 1.5',
+    '2) 두 번째 항목',
+  ]);
+  await expect(cautions.last()).toHaveCSS('border-top-width', '1px');
   await expect(tables).toHaveCount(2);
   await expect(tables.nth(0)).toHaveClass(/product-formula/);
   await expect(

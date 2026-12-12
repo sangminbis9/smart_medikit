@@ -36,6 +36,9 @@ test('빈 시작 화면 → 시연 → 검색 → 상세 수정 → 종료', asy
   ).toHaveCount(0);
   await openDemoFromDevice(page);
   await expect(
+    page.getByText('분류는 효능 문구를 기준으로 검색해요.'),
+  ).toHaveCount(0);
+  await expect(
     page.getByText('시연 데이터 · 실제 약품·기록이 아니에요'),
   ).toBeVisible();
   await page
@@ -47,6 +50,12 @@ test('빈 시작 화면 → 시연 → 검색 → 상세 수정 → 종료', asy
   await expect(
     page.getByRole('heading', { name: '약품 상세', exact: true }),
   ).toBeVisible();
+  const detail = page.locator('.detail-content');
+  await expect(detail.getByText('유통기한', { exact: true })).toHaveCount(1);
+  await expect(detail).toContainText('2027.06.30');
+  await expect(detail).not.toContainText(
+    /촬영 기반 위치|안전정보 조회|보관함 보유 정보|잔여량은 사용 기록|허가된 의약품 정보이며/,
+  );
   await page.getByRole('button', { name: '수량 및 정보 수정' }).click();
   await page.getByRole('spinbutton').fill('5');
   await page.getByLabel('수정 사유').fill('가상 포장 수량 확인');

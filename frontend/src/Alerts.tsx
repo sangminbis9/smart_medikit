@@ -306,7 +306,7 @@ function category(alert: Alert) {
     DUPLICATE_INGREDIENT: '동일성분 주의',
     DUR_CONTRAINDICATION: 'DUR 병용금기',
     REGISTRATION: '등록 확인',
-    EXPIRY: '유효기간 확인',
+    EXPIRY: '유통기한 확인',
     REVIEW: '인식 확인',
   }[alert.type];
 }

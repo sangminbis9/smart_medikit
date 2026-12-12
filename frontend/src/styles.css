@@ -534,9 +534,33 @@
   min-width: 0;
   white-space: normal;
 }
-.product-document > p {
+.usage-text,
+.usage-numbered {
   white-space: pre-wrap;
-  margin: 0 0 10px;
+  margin: 0;
+}
+.usage-numbered {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.5em;
+}
+.usage-numbered strong {
+  color: #206d5c;
+  font-variant-numeric: tabular-nums;
+}
+.usage-precautions .usage-numbered strong {
+  color: #965b24;
+}
+.medicine-usage-fields p + .usage-numbered {
+  border-top: 1px solid #d5e2db;
+  padding-top: 12px;
+  margin-top: 12px;
+}
+.usage-precautions p + .usage-numbered {
+  border-color: #e9d9c5;
+}
+.product-document p + .usage-text {
+  margin-top: 8px;
 }
 .product-table-scroll {
   max-width: 100%;
@@ -593,14 +617,14 @@
 }
 .medicine-usage-fields dt {
   color: #206d5c;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 700;
   line-height: 1.5;
 }
 .medicine-usage-fields dd {
   margin-top: 10px;
   color: #29483f;
-  font-size: 14px;
+  font-size: 15px;
   line-height: 1.8;
 }
 .medicine-usage-fields .usage-precautions {
@@ -976,10 +1000,6 @@ small,
   gap: 16px;
   margin-bottom: 28px;
   flex: none;
-}
-.home-filters > span {
-  font-size: 12px;
-  color: #63736c;
 }
 .chips {
   display: flex;
@@ -1795,11 +1815,26 @@ input[type='radio'] {
     grid-template-rows: auto auto minmax(0, 1fr);
     column-gap: 24px;
   }
-  .home-heading { grid-column: 1; grid-row: 1; }
-  .home-filters { grid-column: 1; grid-row: 2; min-width: 0; }
-  .home-grid { display: contents; }
-  .scene-column { grid-column: 1; grid-row: 3; }
-  .inventory { grid-column: 2; grid-row: 1 / 4; }
+  .home-heading {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .home-filters {
+    grid-column: 1;
+    grid-row: 2;
+    min-width: 0;
+  }
+  .home-grid {
+    display: contents;
+  }
+  .scene-column {
+    grid-column: 1;
+    grid-row: 3;
+  }
+  .inventory {
+    grid-column: 2;
+    grid-row: 1 / 4;
+  }
 }
 
 @media (min-width: 768px) and (max-width: 1199px) {
@@ -1943,9 +1978,6 @@ input[type='radio'] {
   }
   .home-filters {
     margin-bottom: 12px;
-  }
-  .home-filters > span {
-    display: none;
   }
   .chip {
     min-width: 66px;

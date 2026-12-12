@@ -5,6 +5,45 @@ type ProductDocument = NonNullable<
   NonNullable<Medicine['product_info']>['documents']
 >;
 
+// 줄 앞의 번호와 한 줄에 이어진 목록을 구분하고 소수·용량·탭 표는 보존한다.
+export function usageParagraphs(text: string) {
+  const marker = /(?:^| )(\d{1,2}\.(?!\d)|\d{1,2}\)|\(\d{1,2}\)|[①-⑳])(?=.)/g;
+  const rows: { number: string; body: string }[] = [];
+  for (const line of text.split('\n')) {
+    const matches = line.includes('\t') ? [] : [...line.matchAll(marker)];
+    // 문장 중간에 단독으로 등장하는 숫자나 괄호는 목록으로 해석하지 않는다.
+    if (!matches.length || matches[0].index !== 0) {
+      const previous = rows.at(-1);
+      if (previous) previous.body += '\n' + line;
+      else rows.push({ number: '', body: line });
+      continue;
+    }
+    for (const [index, match] of matches.entries()) {
+      const start = match.index + match[0].length;
+      rows.push({
+        number: match[1],
+        body: line.slice(start, matches[index + 1]?.index),
+      });
+    }
+  }
+  return rows;
+}
+
+// 평문과 표 사이의 문단에 같은 번호 강조와 구분선을 적용한다.
+function UsageText({ text }: { text: string }) {
+  return usageParagraphs(text).map(
+    // 원문 번호를 그대로 사용해 중첩 목록과 건너뛴 번호를 유지한다.
+    function paragraph({ number, body }, index) {
+      return (
+        <p key={index} className={number ? 'usage-numbered' : 'usage-text'}>
+          {number && <strong>{number}</strong>}
+          <span>{body}</span>
+        </p>
+      );
+    },
+  );
+}
+
 // 원문의 텍스트와 표를 받은 순서 그대로 안전한 React 요소로 표시한다.
 function DocumentBlocks({
   blocks,
@@ -23,7 +62,7 @@ function DocumentBlocks({
               index === 0
                 ? formatSectionText(item.text, section)
                 : formatProductText(item.text);
-            return text ? <p key={index}>{text}</p> : null;
+            return text ? <UsageText key={index} text={text} /> : null;
           }
           const first = item.rows[0]?.cells;
           const second = item.rows[1]?.cells;
@@ -241,7 +280,11 @@ export default function MedicineUsage({
             {dosageBlocks ? (
               <DocumentBlocks blocks={dosageBlocks} section="dosage" />
             ) : (
-              formatDosageText(info?.dosage) || '허가된 용법·용량 확인 필요'
+              <UsageText
+                text={
+                  formatDosageText(info?.dosage) || '허가된 용법·용량 확인 필요'
+                }
+              />
             )}
             {(hasStructuredDosage ||
               info?.documents_incomplete?.includes('dosage')) &&
@@ -259,8 +302,12 @@ export default function MedicineUsage({
                 section="precautions"
               />
             ) : (
-              formatSectionText(info?.precautions, 'precautions') ||
-              '사용 시 주의사항 확인 필요'
+              <UsageText
+                text={
+                  formatSectionText(info?.precautions, 'precautions') ||
+                  '사용 시 주의사항 확인 필요'
+                }
+              />
             )}
             {info?.documents_incomplete?.includes('precautions') && (
               <SourceStructureNotice code={medicine.product_code} />
@@ -276,8 +323,12 @@ export default function MedicineUsage({
                 section="indications"
               />
             ) : (
-              formatSectionText(info?.indications, 'indications') ||
-              '효능·효과 확인 필요'
+              <UsageText
+                text={
+                  formatSectionText(info?.indications, 'indications') ||
+                  '효능·효과 확인 필요'
+                }
+              />
             )}
             {info?.documents_incomplete?.includes('indications') && (
               <SourceStructureNotice code={medicine.product_code} />

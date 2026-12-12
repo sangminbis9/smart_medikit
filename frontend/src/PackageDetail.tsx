@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   displayMedicineName,
-  expiryLabel,
+  expiryValue,
   hasStock,
   stockLabel,
   type Package,
@@ -118,32 +118,12 @@ export default function PackageDetail({ kit }: { kit: Medkit }) {
             )}
           <dl className="detail-fields">
             <div>
-              <dt>
-                {item.expiry.verified && item.expiry.actual_expiry
-                  ? '유효기간 · 확인된 실제 만료일'
-                  : '유효기간 확인 상태'}
-              </dt>
-              <dd>{expiryLabel(item)}</dd>
-            </div>
-            <div>
-              <dt>촬영 기반 위치</dt>
-              <dd>
-                {item.position
-                  ? `X ${item.position.x} / Y ${item.position.y} / Z ${item.position.z_estimated} mm`
-                  : '위치 미확인'}
-              </dd>
+              <dt>유통기한</dt>
+              <dd>{expiryValue(item)}</dd>
             </div>
             <div>
               <dt>성분 정보</dt>
               <dd>{ingredients(item) || '성분 미확인'}</dd>
-            </div>
-            <div>
-              <dt>안전정보 조회</dt>
-              <dd>
-                {item.safety_status === 'SAFETY_CHECK_PENDING'
-                  ? '안전정보 확인 대기'
-                  : '서버 조회 완료 · 안전성 보증 아님'}
-              </dd>
             </div>
           </dl>
           <section
@@ -151,11 +131,6 @@ export default function PackageDetail({ kit }: { kit: Medkit }) {
             aria-labelledby="medicine-usage-title"
           >
             <h2 id="medicine-usage-title">사용법 상세</h2>
-            <p>
-              허가된 의약품 정보이며 개인별 복용 지시가 아니에요.
-              어린이·임산부·기저질환자·다른 약을 복용 중인 분은 의사 또는 약사와
-              상담하세요.
-            </p>
             {!item.medicines.length && <Note>의약품 사용정보 확인 필요</Note>}
             {item.medicines.map(
               // 출처가 확인된 허가 문구만 표시하고 없는 내용은 추측하지 않는다.
@@ -168,34 +143,14 @@ export default function PackageDetail({ kit }: { kit: Medkit }) {
                 );
               },
             )}
-            <dl className="detail-fields">
-              <div>
-                <dt>유효기간 확인 상태</dt>
-                <dd>{expiryLabel(item)}</dd>
-              </div>
-              <div>
-                <dt>보관함 보유 정보</dt>
-                <dd>
-                  {item.state === 'DISPOSED' &&
-                  item.disposal_certainty === 'ESTIMATED'
-                    ? '자동 폐기 처리'
-                    : stateLabels[item.state]}
-                  {kit.demo
-                    ? ' · 시연 정보'
-                    : kit.status !== 'ready' || !kit.online
-                      ? ' · 최신 상태 확인 필요'
-                      : ''}
-                </dd>
-              </div>
-            </dl>
           </section>
-          <Note>
-            {hasStock(item)
-              ? '잔여량은 사용 기록을 기준으로 계산해요. 실제 남은 수량과 다르면 수정해주세요.'
-              : item.kind === 'PRESCRIPTION'
+          {!hasStock(item) && (
+            <Note>
+              {item.kind === 'PRESCRIPTION'
                 ? '약봉투 반출만으로 실제 복용을 확정하지 않아요.'
-                : '이 제형은 잔여량을 표시하거나 차감하지 않아요. 포장 상태와 유효기간을 확인해주세요.'}
-          </Note>
+                : '이 제형은 잔여량을 표시하거나 차감하지 않아요. 포장 상태와 유통기한을 확인해주세요.'}
+            </Note>
+          )}
           <button className="secondary-button" onClick={edit}>
             수량 및 정보 수정
           </button>
@@ -318,7 +273,7 @@ function EditPackage({
         </label>
       )}
       <label>
-        포장에 표시된 실제 만료일
+        포장에 표시된 유통기한
         <input
           type="date"
           name="expiry"
@@ -327,9 +282,7 @@ function EditPackage({
           }
           disabled={!demo}
         />
-        <small>
-          비워 두면 미확인입니다. 임시 관리 기준일을 입력하지 마세요.
-        </small>
+        <small>비워 두면 미확인입니다. 임시 기준일을 입력하지 마세요.</small>
       </label>
       <label>
         메모

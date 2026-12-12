@@ -127,6 +127,8 @@ export function buildReportItems(
     },
   );
   for (const event of events) {
+    // 폐기 반출은 이름과 날짜 집계에서 빼고 같은 포장의 이전 복용 기록은 유지한다.
+    if (event.status === 'DISPOSED') continue;
     const date = dayKey(event.occurredAt);
     if (date < period.start || date > period.end) continue;
     const pack = packageMap.get(event.packageId);

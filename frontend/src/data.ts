@@ -248,13 +248,18 @@ export function stockLabel(item: Package): string | null {
 }
 
 // 실제 만료일과 임시 관리 기준일의 근거를 구분한다.
-export function expiryLabel(item: Package, today = dayKey()): string {
+export function expiryValue(item: Package, today = dayKey()): string {
   const expiry = item.expiry;
   if (expiry.verified && expiry.actual_expiry)
-    return `유효기간: ${expiry.actual_expiry.replaceAll('-', '.')}${expiry.actual_expiry < today ? ' · 만료' : ''}`;
+    return `${expiry.actual_expiry.replaceAll('-', '.')}${expiry.actual_expiry < today ? ' · 만료' : ''}`;
   if (expiry.temporary_management_date)
-    return `관리 기한: ${expiry.temporary_management_date.replaceAll('-', '.')}`;
-  return '유효기간 미확인';
+    return `미확인 · 임시 기준일 ${expiry.temporary_management_date.replaceAll('-', '.')}`;
+  return '미확인';
+}
+
+// 목록에서는 상세 화면의 유통기한 값에 항목명을 함께 표시한다.
+export function expiryLabel(item: Package, today = dayKey()): string {
+  return `유통기한 ${expiryValue(item, today)}`;
 }
 
 // 모든 달력과 당일 표시를 한국 날짜로 통일한다.

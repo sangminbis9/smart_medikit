@@ -118,6 +118,15 @@ async function prepare(
         history: [
           {
             ...base,
+            eventId: 'disposed',
+            packageId: 'p-disposed',
+            medicineName: '폐기 전용 시험약',
+            status: 'DISPOSED',
+            quantity: null,
+            occurredAt: '2026-11-09T00:00:00Z',
+          },
+          {
+            ...base,
             eventId: 'e1',
             status: 'TAKEN',
             occurredAt: '2026-11-10T00:00:00Z',
@@ -188,6 +197,7 @@ test('처방 카드와 반출 약품을 기본 선택하고 제외·복귀·간�
     exact: true,
   });
   await expect(selection.getByRole('checkbox')).toHaveCount(2);
+  await expect(selection).not.toContainText('폐기 전용 시험약');
   const prescription = prescriptions.getByRole('checkbox', {
     name: /합성 처방/,
   });
@@ -219,6 +229,7 @@ test('처방 카드와 반출 약품을 기본 선택하고 제외·복귀·간�
   await expect(report.getByText('합성 처방', { exact: true })).toHaveCount(0);
   await expect(report.locator('details')).toHaveCount(0);
   await expect(report).toContainText('복용 날짜(반출 기준)');
+  await expect(report).not.toContainText('폐기 전용 시험약');
   await expect(report).toContainText('2026-11-12, 2026-11-11, 2026-11-10');
   await expect(
     page.getByRole('button', { name: '새로고침', exact: true }),
@@ -662,6 +673,13 @@ test('긴 보고서를 여러 페이지 PDF로 다운로드한다', async functi
         },
       );
     },
+  );
+  // 실제 PDF에 그린 일반약 제목에도 폐기한 항목이 섞이지 않아야 한다.
+  expect(draws).toContainEqual(
+    expect.objectContaining({ text: '합성 일반약' }),
+  );
+  expect(draws).not.toContainEqual(
+    expect.objectContaining({ text: '폐기 전용 시험약' }),
   );
   for (let index = 0; index < draws.length - 1; index++) {
     const current = draws[index];

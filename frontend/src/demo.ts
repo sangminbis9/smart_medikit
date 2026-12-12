@@ -44,7 +44,7 @@ export function makeDemo(): Data {
       base_color: '#e8e4d5',
       inventory: { stock_enabled: true },
       position: { x: 77, y: 130, z_estimated: 0, certainty: 'UNCERTAIN' },
-      note: '확인 필요  유효기간을 확인해주세요.\n포장 정보를 아직 확인하지 못했어요.',
+      note: '확인 필요  유통기한을 확인해주세요.\n포장 정보를 아직 확인하지 못했어요.',
     }),
     packageSchema.parse({
       package_id: 'demo-p03',
@@ -118,8 +118,8 @@ export function makeDemo(): Data {
       {
         alert_id: 'demo-a03',
         type: 'EXPIRY',
-        title: '유효기간 확인이 필요해요',
-        body: '일반의약품 B의 유효기간이 미확인이에요. 포장에 표시된 날짜를 확인해주세요.',
+        title: '유통기한 확인이 필요해요',
+        body: '일반의약품 B의 유통기한을 확인하지 못했어요. 포장에 표시된 날짜를 확인해주세요.',
         scope: null,
         package_ids: ['demo-p02'],
         occurred_at: `${today}T09:00:00+09:00`,

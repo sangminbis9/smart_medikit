@@ -128,7 +128,7 @@ export function findCategoryMedicines(data: Data, category: string) {
 export function careInventoryNotice(data: Data, queryReady: boolean) {
   if (!queryReady) return '최신 보관함 정보를 확인할 수 없어요.';
   if (data.inventory_status === 'UNAVAILABLE')
-    return '제품 조회는 연결되어 있어요. 실제 보관 여부·유효기간 정보가 없어 관련 약품의 보유 여부는 확인이 필요해요.';
+    return '제품 조회는 연결되어 있어요. 실제 보관 여부·유통기한 정보가 없어 관련 약품의 보유 여부는 확인이 필요해요.';
   if (data.inventory_status === 'PARTIAL')
     return '조회는 완료됐지만 일부 보관 정보가 아직 확인되지 않았어요. 관련 약품의 보유 여부는 확인이 필요해요.';
   return null;
@@ -230,10 +230,10 @@ export function matchCareMedicines(
     if (inventoryNotice) reasons.push(inventoryNotice);
     if (unresolved) reasons.push('일부 의약품의 허가정보 확인 필요');
     if (!item.expiry.verified || !item.expiry.actual_expiry)
-      reasons.push('실제 유효기간 확인 필요');
+      reasons.push('실제 유통기한 확인 필요');
     else if (item.expiry.actual_expiry < dayKey(now)) {
       caution = true;
-      reasons.push('확인된 유효기간이 지났어요');
+      reasons.push('확인된 유통기한이 지났어요');
     }
     if (item.safety_status !== 'CHECKED') reasons.push('안전정보 확인 필요');
     if (data.alerts_status === 'UNAVAILABLE')

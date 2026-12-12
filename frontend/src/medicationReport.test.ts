@@ -184,15 +184,10 @@ describe('진료용 카드 목록', function cards() {
       },
     };
     expect(
-      buildReportItems(
-        { history: [], pending: [] },
-        state([input]),
-        [],
-        {
-          start: '2026-11-01',
-          end: '2026-11-03',
-        },
-      ),
+      buildReportItems({ history: [], pending: [] }, state([input]), [], {
+        start: '2026-11-01',
+        end: '2026-11-03',
+      }),
     ).toHaveLength(1);
   });
   // 반출 확인 시각 대신 KST 반출 날짜로 필터하고 미확인도 복용으로 단정하지 않는다.
@@ -245,6 +240,34 @@ describe('진료용 카드 목록', function cards() {
     ).toBe(true);
     expect(rows[0].dates).toEqual(['2026-11-12']);
     expect(activity).toEqual(copy);
+  });
+  // 폐기로 포장이 삭제되어도 앞선 복용 기록과 이름은 그대로 남긴다.
+  it('폐기만 한 약과 기존 약의 폐기 날짜를 제외한다', function disposed() {
+    const disposal = outbound({
+      eventId: 'disposed',
+      medicineName: '폐기 건',
+      status: 'DISPOSED',
+      quantity: null,
+      occurredAt: '2026-11-13T00:00:00Z',
+    });
+    const activity: Activity = {
+      pending: [],
+      history: [
+        outbound(),
+        disposal,
+        { ...disposal, eventId: 'other', packageId: 'p2' },
+      ],
+    };
+    const rows = buildReportItems(activity, state([]), [], {
+      start: '2026-11-12',
+      end: '2026-11-13',
+    });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      name: '합성 일반약',
+      dates: ['2026-11-12'],
+    });
+    expect(activity.history).toHaveLength(3);
   });
   // 같은 약의 복용 날짜는 반출 기준 KST 날짜를 중복 없이 최신순으로 보존한다.
   it('반복 반출의 날짜를 최신순으로 합치고 확인 날짜를 쓰지 않는다', function consumptionDates() {

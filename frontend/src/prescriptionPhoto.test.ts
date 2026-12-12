@@ -1,3 +1,5 @@
+import { doseTable, tableValues } from './photoTable';
+import { photoNotes } from './prescriptionPhoto';
 import {
   verifiedStrength,
   fillDirections,
@@ -263,5 +265,49 @@ describe('함량과 캡슐 복약 문구 재판독', function verify() {
         days: 3,
       },
     ]);
+  });
+});
+
+// 표 제목이 훼손된 경우와 총투·누락 셀을 함께 검증한다.
+describe('숫자형 복약 표', function receipt() {
+  it('약품명이 깨져도 세 열을 찾고 총투를 제외한다', function numeric() {
+    const header = {
+      ...line('투 약 량 횟수 일수', 883, 600),
+      x1: 1396,
+      y1: 670,
+    };
+    const table = doseTable([line('Of St', 441, 605), header])!;
+    const rows = [line('가상정', 235, 701), line('가상비정', 237, 782)];
+    const cells = [
+      line('1', 1025, 700),
+      line('2', 1180, 699),
+      line('3', 1330, 697),
+      line('6', 1510, 699),
+      line('0.5', 1011, 785),
+      line('3', 1180, 782),
+      line('4.5', 1510, 780),
+    ];
+    expect(tableValues(rows, cells, table.edges, 70)).toEqual([
+      ['1', '2', '3'],
+      ['0.5', '3', undefined],
+    ]);
+  });
+  it('제목이 하나뿐이면 환자 머리말을 읽지 않는다', function noHeader() {
+    expect(doseTable([line('투약량', 200, 20)])).toBeNull();
+  });
+  it('최종 이름과 추정 함량 표시를 메모에 남긴다', function note() {
+    expect(
+      photoNotes([
+        {
+          name: '가상캡슐',
+          strength: '200mg',
+          inferredStrength: true,
+          frequency: 3,
+          days: 3,
+        },
+      ]),
+    ).toBe(
+      '가상캡슐 · 하루 3회 · 3일분 · 함량 단위 추정(200mg) · 원본 확인 필요',
+    );
   });
 });

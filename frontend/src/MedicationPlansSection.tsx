@@ -8,7 +8,7 @@ import {
 import { MedicationPlanForm } from './MedicationPlanForm';
 import { MedicationPhotoDialog } from './MedicationPhotoDialog';
 import { MedicationProductDialog } from './MedicationProductInfo';
-import type { PhotoMedicine } from './prescriptionPhoto';
+import { photoNotes, type PhotoMedicine } from './prescriptionPhoto';
 import type {
   MedicationProducts,
   ProductSuggestion,
@@ -253,15 +253,7 @@ export default function MedicationPlans({
     setPhotoDraft(true);
     setEditing({
       ...createMedicationPlan(),
-      notes: items
-        .flatMap(function directions(item) {
-          const info = [
-            item.frequency && '하루 ' + item.frequency + '회',
-            item.days && item.days + '일분',
-          ].filter(Boolean);
-          return info.length ? [item.name + ' · ' + info.join(' · ')] : [];
-        })
-        .join('\n'),
+      notes: photoNotes(items),
       medicines: items.map(function draftMedicine(item) {
         return {
           name: item.name,

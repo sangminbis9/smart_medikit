@@ -1,5 +1,9 @@
 import { readDirections, type Directions } from './photoDirections';
-export type PhotoMedicine = Directions & { name: string; strength: string };
+export type PhotoMedicine = Directions & {
+  name: string;
+  strength: string;
+  inferredStrength?: boolean;
+};
 
 export const medicationOcrModelPath = '/medication-ocr/v1';
 
@@ -16,7 +20,7 @@ export type PhotoLine = {
 };
 
 const forms =
-  '장용캡슐|서방캡슐|캡슐|캡슬|캡술|캅셀|시럽|현탁액|점안액|점이액|점비액|내복액|과립|연고|크림|패취|패치|흡입제|정|액|겔|산';
+  '장용캡슐|서방캡슐|캡슐|캡슬|캡술|캡줄|캡즐|캅셀|시럽|현탁액|점안액|점이액|점비액|내복액|과립|연고|크림|패취|패치|흡입제|정|액|겔|산';
 const medicineStart = new RegExp(
   `^([가-힣a-z][가-힣a-z0-9-]{1,60}?(?:${forms}))(?=\\d|[^가-힣a-z]|$)`,
   'i',
@@ -124,7 +128,7 @@ export function photoRows(lines: PhotoLine[], column = photoNameColumn(lines)) {
       confidence < 65
         ? { name: '', strength: '' }
         : {
-            name: name.replace(/캡[슬술]$/, '캡슐'),
+            name: name.replace(/캡[슬술줄즐]$/, '캡슐'),
             strength:
               (rest === strength ||
                 (strength &&
@@ -270,4 +274,19 @@ export function verifiedStrength(
     return '';
   if (evidence[match[1].length] === '.') return '';
   return match[1] + match[2].toLowerCase();
+}
+
+// 복구가 끝난 최종 이름으로 메모를 생성하고 추정한 단위를 표시한다.
+export function photoNotes(items: PhotoMedicine[]) {
+  return items
+    .flatMap(function directions(item) {
+      const info = [
+        item.frequency && '하루 ' + item.frequency + '회',
+        item.days && item.days + '일분',
+        item.inferredStrength &&
+          '함량 단위 추정(' + item.strength + ') · 원본 확인 필요',
+      ].filter(Boolean);
+      return info.length ? [item.name + ' · ' + info.join(' · ')] : [];
+    })
+    .join('\n');
 }

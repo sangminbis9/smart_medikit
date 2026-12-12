@@ -80,7 +80,12 @@ export function alignCells(
 }
 
 // 글자 사이의 빈 세로 구간을 찾아 한글 마지막 획을 숫자로 오인하지 않도록 자른다.
-export function strengthBox(pixels: ImageData, line: PhotoLine, count: number) {
+export function strengthBox(
+  pixels: ImageData,
+  line: PhotoLine,
+  count: number,
+  alternative = 0,
+) {
   const [a, b] = line.originalY ?? [line.y0, line.y1];
   const h = b - a;
   const left = Math.max(0, Math.floor(line.x0)),
@@ -108,11 +113,11 @@ export function strengthBox(pixels: ImageData, line: PhotoLine, count: number) {
   const expected = left + h * count * 0.86;
   const start = gaps
     .filter(function near(v) {
-      return Math.abs(v - expected) < h * 0.6;
+      return Math.abs(v - expected) < h * 1.1;
     })
     .sort(function nearest(a, b) {
       return Math.abs(a - expected) - Math.abs(b - expected);
-    })[0];
+    })[alternative];
   if (!start) return;
   const end = spaces.find(function gap(v) {
     return v - start > h * 1.5;
@@ -122,5 +127,42 @@ export function strengthBox(pixels: ImageData, line: PhotoLine, count: number) {
     right: Math.min(right, end ?? right),
     top,
     bottom,
+  };
+}
+
+// 행의 짙은 인쇄 영역만 따라가며 사진과 효능 사이의 약품명 범위를 찾는다.
+export function titleBox(
+  pixels: ImageData,
+  anchor: number,
+  center: number,
+  h: number,
+  right: number,
+) {
+  const top = Math.max(0, Math.round(center - h * 0.55)),
+    bottom = Math.min(pixels.height, Math.round(center + h * 0.55));
+  const runs: { start: number; end: number }[] = [];
+  for (
+    let x = Math.max(0, Math.round(anchor - h * 0.46));
+    x < Math.min(right, pixels.width);
+    x++
+  ) {
+    let ink = 0;
+    for (let y = top; y < bottom; y++)
+      if (pixels.data[4 * (y * pixels.width + x) + 1] < 128) ink++;
+    if (ink < h * 0.1) continue;
+    const prev = runs.at(-1);
+    if (!prev || x - prev.end > h * 0.31) runs.push({ start: x, end: x });
+    else prev.end = x;
+  }
+  const run = runs.find(function title(r) {
+    return Math.abs(r.start - anchor) < h * 0.6 && r.end - r.start > h * 1.5;
+  });
+  if (!run) return;
+  return {
+    left: Math.max(0, Math.round(run.start - h * 0.2)),
+    right: Math.min(pixels.width, Math.round(run.end + h * 0.19)),
+    top,
+    bottom,
+    inkStart: run.start,
   };
 }

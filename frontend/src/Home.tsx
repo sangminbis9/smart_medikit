@@ -10,7 +10,7 @@ import {
 } from './data';
 import { careCategories } from './careGuides';
 import { findCategoryMedicines } from './careMatching';
-import { formatProductText } from './MedicineUsage';
+import { formatSectionText } from './MedicineUsage';
 import { settings } from './settings';
 import type { Medkit } from './useMedkit';
 import { Badge, EmptyState, Icon } from './ui';
@@ -214,33 +214,6 @@ export default function Home({
               onSelect={select}
             />
           </Suspense>
-          {active ? (
-            <Link
-              className="focus-summary"
-              to={`/packages/${active.package_id}`}
-            >
-              <div className="flex items-center justify-between gap-3">
-                <h2>
-                  {String(index + 1).padStart(2, '0')}{' '}
-                  {displayMedicineName(active.name)}
-                </h2>
-                <span>선택된 약품</span>
-              </div>
-              <p>
-                {active.position ? '촬영 위치' : '위치 미확인'} ·{' '}
-                {active.note || '포장 정보를 확인해주세요.'}
-              </p>
-            </Link>
-          ) : (
-            <div className="focus-summary">
-              <h2>
-                {query || category
-                  ? '검색 결과가 없어요'
-                  : '아직 보관된 약품이 없어요'}
-              </h2>
-              <p>보관함 카메라로 등록한 약품이 여기에 표시돼요.</p>
-            </div>
-          )}
           <p className="scene-caption">
             가려진 약품의 위치는 실제 배치와 다를 수 있어요.
           </p>
@@ -453,7 +426,7 @@ function PackageCard({
                 <span>처방 지시를 따르세요.</span>
               )}
               <span className="dosage-preview">
-                {formatProductText(medicine.product_info?.indications) ||
+                {formatSectionText(medicine.product_info?.indications, 'indications') ||
                   '효능·효과 정보 확인 필요'}
               </span>
             </div>

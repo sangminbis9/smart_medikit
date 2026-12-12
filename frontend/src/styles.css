@@ -1024,7 +1024,7 @@ small,
   padding: 24px;
 }
 .scene {
-  height: clamp(200px, 31vh, 340px);
+  height: clamp(260px, 43vh, 470px);
   position: relative;
   touch-action: none;
   isolation: isolate;
@@ -1838,13 +1838,10 @@ input[type='radio'] {
     gap: 16px;
   }
   .scene-column {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 260px;
-    gap: 16px;
-    align-items: start;
+    display: block;
   }
   .scene {
-    height: clamp(180px, 22vh, 240px);
+    height: clamp(220px, 28vh, 300px);
   }
   .focus-summary {
     margin: 0;
